@@ -25,9 +25,11 @@ from rich.text import Text
 from wintermute.client import LLMServerUnavailableError, StreamStats
 from wintermute.core import PreparedTurn, ToolEvent, WintermuteCore
 from wintermute.jobs import BackgroundJob, BackgroundJobManager
+from wintermute.rag.db import get_db_stats
 from wintermute.router import ForceMode, WebMode
 from wintermute.sessions import SessionSummary, format_display_datetime
 from wintermute.tools.browser_fetch import open_login_browser
+from wintermute.tools.local_tools import get_system_metrics
 from wintermute.tools.web_search import WebSearchResult
 from wintermute.ui_theme import (
     build_deck_banner,
@@ -117,6 +119,106 @@ def _create_prompt_session(history_path: Path):
         return PromptSession(history=FileHistory(str(history_path)), style=pt_style)
     except Exception:
         return None
+
+
+def _dir_size_bytes(path: Path) -> int:
+    if not path.exists():
+        return 0
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+
+
+def _render_stats_table(
+    core: WintermuteCore,
+    history: list[dict[str, str]],
+    force_mode: ForceMode,
+    temp_override: float | None,
+    tools_enabled: bool,
+    show_think: bool,
+    use_rag: bool,
+    web_mode: WebMode,
+    active_job: BackgroundJob | None,
+) -> Table:
+    est_tokens = _estimate_history_tokens(history)
+    slot_ctx = max(1, core.settings.llama_ctx_size // max(1, core.settings.llama_parallel))
+    ctx_pct = (est_tokens / slot_ctx) * 100.0
+    temp_label = str(temp_override) if temp_override is not None else "auto"
+
+    metrics = get_system_metrics(core.settings.wintermute_root)
+    ram = metrics.get("ram") or {}
+    gpu = metrics.get("gpu") or {}
+    disk = metrics.get("disk") or {}
+    rag_stats = get_db_stats(core.settings.rag_db_path)
+
+    gguf_files = sorted(core.settings.models_dir.glob("*.gguf")) if core.settings.models_dir.exists() else []
+    model_str = (
+        ", ".join(f"{f.name} ({f.stat().st_size / (1024**3):.2f} GiB)" for f in gguf_files)
+        if gguf_files
+        else "none"
+    )
+    rag_db_mb = rag_stats.get("size_bytes", 0) / (1024 * 1024)
+    rag_cache_mb = _dir_size_bytes(core.settings.rag_cache_dir) / (1024 * 1024)
+    chat_count = len(core.sessions.list_sessions())
+
+    table = Table(
+        title="WINTERMUTE // SYSTEM TELEMETRY",
+        box=box.SIMPLE_HEAD,
+        border_style="dim cyan",
+    )
+    table.add_column("Subsystem", style="bright_cyan", width=18)
+    table.add_column("Telemetry")
+
+    table.add_row(
+        "Context & Modes",
+        f"{len(history)} msgs (~{est_tokens} / {slot_ctx} tok, {ctx_pct:.1f}%) | "
+        f"route={force_mode}, temp={temp_label}, tools={'ON' if tools_enabled else 'OFF'}, "
+        f"think-view={'ON' if show_think else 'OFF'}, rag={'ON' if use_rag else 'OFF'}, web={web_mode}",
+    )
+    if gpu and "vram_used_mib" in gpu:
+        vram_pct = (gpu["vram_used_mib"] / max(1, gpu["vram_total_mib"])) * 100.0
+        pwr = (
+            f" | {gpu['power_draw_w']}W / {gpu['power_limit_w']}W"
+            if "power_draw_w" in gpu
+            else ""
+        )
+        table.add_row(
+            "GPU",
+            f"{gpu['name']} | Load {gpu['utilization_percent']}% | Temp {gpu['temp_c']}°C | "
+            f"VRAM {gpu['vram_used_mib']} / {gpu['vram_total_mib']} MiB ({vram_pct:.1f}%){pwr}",
+        )
+    else:
+        table.add_row("GPU", str(gpu.get("error", "unavailable")))
+
+    cpu_load_str = (
+        f"{metrics['cpu_load_percent']}%"
+        if metrics.get("cpu_load_percent") is not None
+        else "n/a"
+    )
+    ram_str = (
+        f"{ram['used_gb']} / {ram['total_gb']} GB ({ram['load_percent']}%)"
+        if "used_gb" in ram
+        else str(ram.get("error", "n/a"))
+    )
+    table.add_row(
+        "CPU & RAM",
+        f"CPU Load {cpu_load_str} ({metrics.get('cpu_threads', 0)} threads) | RAM {ram_str}",
+    )
+    table.add_row(
+        "Storage",
+        f"{disk.get('path', 'D:')}: {disk.get('free_gb', 0)} GB free / {disk.get('total_gb', 0)} GB "
+        f"({disk.get('used_percent', 0)}% used)",
+    )
+    table.add_row("LLM Model", model_str)
+    table.add_row(
+        "RAG & Memory",
+        f"DB {rag_db_mb:.2f} MB (files={rag_stats.get('documents', 0)}, web={rag_stats.get('web_documents', 0)}, "
+        f"chunks={rag_stats.get('chunks', 0)}) | Embed Cache {rag_cache_mb:.1f} MB | Saved Chats {chat_count}",
+    )
+    if active_job is not None:
+        table.add_row(
+            "Background Job",
+            f"[{active_job.id}] {active_job.kind} ({active_job.status}) :: {active_job.progress}",
+        )
+    return table
 
 
 def _print_help() -> None:
@@ -506,18 +608,18 @@ async def _chat_loop(core: WintermuteCore) -> None:
                 )
                 continue
             if cmd == "/stats":
-                est_tokens = _estimate_history_tokens(history)
-                slot_ctx = max(
-                    1, core.settings.llama_ctx_size // max(1, core.settings.llama_parallel)
-                )
-                pct = (est_tokens / slot_ctx) * 100.0
-                vram = _query_nvidia_vram()
-                temp_label = str(temp_override) if temp_override is not None else "auto"
                 console.print(
-                    f"[cyan]History:[/cyan] {len(history)} msgs (~{est_tokens} / {slot_ctx} slot tokens, {pct:.1f}%)\n"
-                    f"[cyan]Modes:[/cyan] route={force_mode}, temp={temp_label}, tools={'ON' if tools_enabled else 'OFF'}, "
-                    f"show_think={'ON' if show_think else 'OFF'}, rag={'ON' if use_rag else 'OFF'}, web={web_mode}\n"
-                    f"[cyan]GPU VRAM:[/cyan] {vram}"
+                    _render_stats_table(
+                        core=core,
+                        history=history,
+                        force_mode=force_mode,
+                        temp_override=temp_override,
+                        tools_enabled=tools_enabled,
+                        show_think=show_think,
+                        use_rag=use_rag,
+                        web_mode=web_mode,
+                        active_job=job_manager.get_active_job(),
+                    )
                 )
                 continue
             if cmd == "/save":

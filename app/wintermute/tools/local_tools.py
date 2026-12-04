@@ -8,6 +8,7 @@ import json
 import math
 import operator
 import os
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -159,8 +160,8 @@ class _MEMORYSTATUSEX(ctypes.Structure):
     ]
 
 
-def get_system_metrics() -> dict[str, Any]:
-    """Return live local CPU, RAM, and RTX 5070 GPU/VRAM metrics."""
+def get_system_metrics(root_path: Path | None = None) -> dict[str, Any]:
+    """Return live local CPU, RAM, disk, and RTX 5070 GPU/VRAM metrics."""
     ram_info: dict[str, Any] = {}
     try:
         stat = _MEMORYSTATUSEX()
@@ -177,12 +178,31 @@ def get_system_metrics() -> dict[str, Any]:
     except Exception as exc:
         ram_info = {"error": str(exc)}
 
+    cpu_load: int | None = None
+    try:
+        cproc = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "(Get-CimInstance Win32_Processor).LoadPercentage",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if cproc.returncode == 0 and cproc.stdout.strip().isdigit():
+            cpu_load = int(cproc.stdout.strip())
+    except Exception:
+        pass
+
     gpu_info: dict[str, Any] = {}
     try:
         proc = subprocess.run(
             [
                 "nvidia-smi",
-                "--query-gpu=name,memory.used,memory.total,temperature.gpu,utilization.gpu",
+                "--query-gpu=name,memory.used,memory.total,temperature.gpu,utilization.gpu,power.draw,power.limit",
                 "--format=csv,noheader,nounits",
             ],
             capture_output=True,
@@ -195,18 +215,34 @@ def get_system_metrics() -> dict[str, Any]:
             if len(parts) >= 5:
                 gpu_info = {
                     "name": parts[0],
-                    "vram_used_mib": int(parts[1]),
-                    "vram_total_mib": int(parts[2]),
-                    "temp_c": int(parts[3]),
-                    "utilization_percent": int(parts[4]),
+                    "vram_used_mib": int(float(parts[1])),
+                    "vram_total_mib": int(float(parts[2])),
+                    "temp_c": round(float(parts[3]), 1),
+                    "utilization_percent": int(float(parts[4])),
                 }
+                if len(parts) >= 7:
+                    gpu_info["power_draw_w"] = round(float(parts[5]), 1)
+                    gpu_info["power_limit_w"] = round(float(parts[6]), 1)
     except Exception as exc:
         gpu_info = {"error": str(exc)}
 
+    disk_target = root_path or Path(r"D:\Wintermute")
+    if not disk_target.exists():
+        disk_target = Path.cwd()
+    usage = shutil.disk_usage(disk_target)
+    disk_info = {
+        "path": str(disk_target),
+        "free_gb": round(usage.free / (1024**3), 1),
+        "total_gb": round(usage.total / (1024**3), 1),
+        "used_percent": round((usage.used / usage.total) * 100.0, 1) if usage.total else 0.0,
+    }
+
     return {
         "cpu_threads": os.cpu_count() or 0,
+        "cpu_load_percent": cpu_load,
         "ram": ram_info,
         "gpu": gpu_info,
+        "disk": disk_info,
     }
 
 
@@ -363,7 +399,7 @@ class ToolRegistry:
         """Execute a registered tool and return a compact JSON string."""
         try:
             if name == "get_system_metrics":
-                return json.dumps(get_system_metrics())
+                return json.dumps(get_system_metrics(self._core.settings.wintermute_root))
 
             if name == "search_local_rag":
                 chunks = self._core.query_rag(
