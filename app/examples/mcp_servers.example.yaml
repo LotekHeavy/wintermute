@@ -1,6 +1,6 @@
 mcp_servers:
   - name: opencaselaw
-    url: https://opencaselaw.ch/mcp/
+    url: https://mcp.opencaselaw.ch
     enabled: true
     timeout_seconds: 15.0
 

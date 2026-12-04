@@ -43,7 +43,7 @@ class ExternalMCPManager:
             )
             async with streamable_http_client(
                 server.url, http_client=http_client
-            ) as (read_stream, write_stream, _):
+            ) as (read_stream, write_stream):
                 async with ClientSession(read_stream, write_stream) as session:
                     await session.initialize()
                     result = await session.list_tools()
@@ -52,7 +52,11 @@ class ExternalMCPManager:
                             server_name=server.name,
                             name=tool.name,
                             description=tool.description or "",
-                            input_schema=dict(tool.inputSchema or {}),
+                            input_schema=dict(
+                                getattr(tool, "input_schema", None)
+                                or getattr(tool, "inputSchema", None)
+                                or {}
+                            ),
                         )
                         for tool in result.tools
                     ]
@@ -90,7 +94,7 @@ class ExternalMCPManager:
             )
             async with streamable_http_client(
                 server.url, http_client=http_client
-            ) as (read_stream, write_stream, _):
+            ) as (read_stream, write_stream):
                 async with ClientSession(read_stream, write_stream) as session:
                     await session.initialize()
                     result = await session.call_tool(tool_name, arguments=arguments)
