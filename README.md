@@ -11,71 +11,75 @@ cd D:\Wintermute\app
 
 Das Skript:
 - legt fehlende Unterordner unter `D:\Wintermute` idempotent an,
-- erstellt `D:\Wintermute\app\.venv` (Python 3.12+ via `uv` oder `python -m venv`),
+- erstellt `D:\Wintermute\app\.venv` (Python 3.12 via `uv`),
 - installiert alle Abhängigkeiten aus `requirements.txt`,
 - erzeugt `D:\Wintermute\app\.env` inkl. zufälligem `API_BEARER_TOKEN`,
 - initialisiert Git in `D:\Wintermute` (`git init`).
 
-## 2. Inference-Server (`llama-server.exe`) starten
+*(Hinweis: Für `web-login` / `/save-rag -b` einmalig `.\.venv\Scripts\playwright.exe install chromium` mit `PLAYWRIGHT_BROWSERS_PATH=D:\Wintermute\data\playwright_browsers` ausführen.)*
 
-Lege das Gemma-4-12B-GGUF (`Q4_K_M` oder `Q4_0`) nach `D:\Wintermute\models\` (oder setze `LLAMA_MODEL_PATH` in `D:\Wintermute\app\.env`) und starte den Server:
+## 2. Schnellstart (1-Klick oder PowerShell)
 
-```powershell
-cd D:\Wintermute\app
-.\start_server.ps1 -Action start
-.\start_server.ps1 -Action status
-```
+- **1-Klick-Start:** Doppelklick auf `D:\Wintermute\Start_Wintermute.bat` startet `llama-server.exe` (`8080`), VS Code Proxy (`8081`), Remote-API/MCP (`8082`) und öffnet direkt `cli.py chat`.
+- **1-Klick-Stopp:** Doppelklick auf `D:\Wintermute\Stop_Wintermute.bat` stoppt alle Dienste sauber und gibt den VRAM frei.
+- **Manuell per PowerShell:**
+  ```powershell
+  cd D:\Wintermute\app
+  .\wintermute_stack.ps1 -Action start   # bzw. stop | status
+  .\start_server.ps1 -Action start       # nur llama-server.exe
+  ```
 
-Parameter wie `--jinja --ctx-size 16384 --parallel 2 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 -ngl 99` werden automatisch gesetzt. Logs liegen unter `D:\Wintermute\logs\`.
+`llama-server.exe` nutzt automatisch das GGUF in `D:\Wintermute\models\` mit `--jinja --ctx-size 16384 --parallel 2 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 -ngl 99`. Logs liegen unter `D:\Wintermute\logs\`.
 
-## 3. Lokales RAG indexieren (CPU vs. `--gpu-embed`)
+## 3. Persönlicher System-Prompt (git-ignoriert)
 
-Lege beliebige `.pdf`, `.docx`, `.html` oder `.xml` Dateien in `D:\Wintermute\docs\` ab.
+- Standard-Prompt steht in `D:\Wintermute\app\config.yaml` (`llm.system_prompt`).
+- Persönliche Daten/Präferenzen gehören in `D:\Wintermute\app\system_prompt.local.txt` — wird automatisch geladen und durch `.gitignore` (`*.local.txt`) von Git ausgeschlossen.
+
+## 4. Lokales RAG indexieren (CPU vs. `--gpu-embed`)
+
+Unterstützte Formate in `D:\Wintermute\docs\`: `.pdf`, `.docx`, `.html`, `.htm`, `.xml`, `.md`, `.txt`.
 
 - **Standard (CPU — unterbricht `llama-server.exe` nicht):**
   ```powershell
   .\.venv\Scripts\python.exe cli.py ingest
   ```
 - **Separater GPU-Modus (`--gpu-embed`):**
-  Stoppt `llama-server.exe` vorab, berechnet Embeddings per isoliertem Subprozess auf der RTX 5070 (so dass der VRAM nach Ende sofort wieder frei ist) und startet `llama-server.exe` danach automatisch neu:
+  Stoppt `llama-server.exe` vorab, berechnet Embeddings per isoliertem Subprozess auf der RTX 5070 und startet `llama-server.exe` danach automatisch neu:
   ```powershell
   .\.venv\Scripts\python.exe cli.py ingest --gpu-embed
   ```
-  *(Hinweis: Für `--gpu-embed` muss `onnxruntime-gpu` passend zum lokalen CUDA-Toolkit installiert sein.)*
 
-## 4. CLI, VS Code Proxy & Remote API/MCP starten
+## 5. Interaktive CLI (`cli.py chat`) & Browser-Login
 
-- **Interaktive CLI:**
+- **Autonome Tools (`/tools`):** Read-Only-Tools (`get_system_metrics`, `search_local_rag`, `web_search`, `fetch_webpage`, `python_calc`, `read_local_file`, `list_local_dir`, `call_external_mcp`) werden bei Bedarf automatisch genutzt (keine Shell-Ausführung).
+- **Smart-Web (`/web [on|off|auto]`):** Standardmässig `auto` (0-ms-Heuristik).
+- **Eingeloggte & SPA-Webseiten:**
   ```powershell
-  .\.venv\Scripts\python.exe cli.py chat
+  .\.venv\Scripts\python.exe cli.py web-login https://meineseite.ch
   ```
-- **VS Code Proxy (`127.0.0.1:8081` für Continue & Cline):**
-  ```powershell
-  .\.venv\Scripts\python.exe proxy_server.py
-  ```
-- **Remote REST-API & MCP-Server (`127.0.0.1:8082`, Bearer-geschützt):**
-  ```powershell
-  .\.venv\Scripts\python.exe api_mcp_server.py
-  ```
+  Danach im Chat: `/save-rag -b https://meineseite.ch/bereich` (nutzt das persistente Profil unter `D:\Wintermute\data\browser_profile\`).
+- **Chat-Verwaltung:** `/new`, `/chats` (`/list`), `/load <nr|id>`, `/save [titel]`, `/delete <nr...|all>`, Auto-Save beim `/exit`.
+- **Steuerung:** `/think`, `/fast`, `/auto`, `/temp <0.0-2.0|auto>`, `/show-think`, `/rag`, `/file <pfad>`, `/copy [code]`, `/stats`, `/mcp`, `/mcp-call`, `/help`.
 
-## 5. GitHub-Anbindung
+## 6. VS Code Proxy (`8081`) & Remote API/MCP (`8082`)
+
+```powershell
+.\.venv\Scripts\python.exe proxy_server.py
+.\.venv\Scripts\python.exe api_mcp_server.py
+```
+
+- **VS Code (Continue / Cline):** `http://127.0.0.1:8081/v1` mit `wintermute-auto`, `wintermute-fast`, `wintermute-think` (Beispiele unter `D:\Wintermute\app\examples\`).
+- **Remote API & MCP (`8082`):** Bearer-geschützt (`API_BEARER_TOKEN` in `.env`). Für den Zugriff vom Hetzner-Server **niemals** unverschlüsseltes HTTP direkt freigeben — nur per **WireGuard / Tailscale VPN** oder **TLS-Reverse-Proxy mit strikter Hetzner-IP-Whitelist**.
+
+## 7. GitHub-Anbindung
 
 ```powershell
 cd D:\Wintermute
 git status
 git add .
-git commit -m "Initial Wintermute project"
-git remote add origin https://github.com/<DEIN_USER>/wintermute.git
-git branch -M main
-git push -u origin main
+git commit -m "Update Wintermute"
+git push origin main
 ```
 
-`.gitignore` schliesst `.env`, Tokens, `*.gguf`, `llama.cpp/`, `.venv/`, `rag/`, `data/`, `docs/` und `logs/` strikt aus.
-
-## 6. Sicherheits-Hinweis für das spätere Hetzner-Frontend
-
-1. `api_mcp_server.py` bindet standardmässig nur auf `127.0.0.1:8082`.
-2. Für den Zugriff vom Hetzner-Server **niemals** unverschlüsseltes HTTP direkt ins Internet freigeben:
-   - Entweder per **WireGuard / Tailscale VPN** zwischen Hetzner und dem Windows-PC verbinden, **oder**
-   - Router-Portweiterleitung nur mit **strikter Quell-IP-Whitelist (Hetzner-IP)** + **TLS-Reverse-Proxy** (z. B. Caddy/Nginx mit HTTPS) betreiben.
-3. `API_BEARER_TOKEN` in `D:\Wintermute\app\.env` als langes Zufallsgeheimnis belassen.
+`.gitignore` schliesst `.env`, `*.local.txt`, Tokens, `*.gguf`, `/llama.cpp/`, `/models/`, `.venv/`, `/rag/`, `/data/`, `/docs/` und `/logs/` strikt aus.

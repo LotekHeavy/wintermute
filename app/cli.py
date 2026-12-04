@@ -41,8 +41,9 @@ def _format_stats(mode: str, reason: str, stats: StreamStats | None) -> str:
     if stats is None:
         return f"[{mode} | {reason}]"
     ttft = f"{stats.ttft_ms:.0f} ms" if stats.ttft_ms is not None else "n/a"
+    elapsed_s = stats.total_ms / 1000.0
     return (
-        f"[mode={mode} ({reason}) | TTFT={ttft} | "
+        f"[mode={mode} ({reason}) | time={elapsed_s:.2f}s | TTFT={ttft} | "
         f"{stats.completion_tokens} tok | {stats.tokens_per_second:.1f} tok/s]"
     )
 
@@ -118,7 +119,7 @@ def _print_help() -> None:
     table.add_row("/mcp", "List available tools from external MCP servers")
     table.add_row("/mcp-call <srv> <tool> [json]", "Call an external MCP tool and add result to context")
     table.add_row("/new", "Auto-save current chat and start a fresh conversation")
-    table.add_row("/chats", "List saved chats with date/time, title, and message count")
+    table.add_row("/chats | /list", "List saved chats with date/time, title, and message count")
     table.add_row("/load <nr | id>", "Auto-save current chat and load a saved chat")
     table.add_row("/save [title]", "Save current chat now (optional custom title)")
     table.add_row("/delete <nr... | all>", "Delete one or more saved chats")
@@ -160,7 +161,12 @@ async def _run_streaming_turn(
     reasoning_collected: list[str] = []
     final_stats: StreamStats | None = None
     try:
-        with Live(Markdown(""), console=console, refresh_per_second=12) as live:
+        with Live(
+            Markdown(""),
+            console=console,
+            refresh_per_second=12,
+            vertical_overflow="visible",
+        ) as live:
             async for chunk in stream:
                 if chunk.reasoning:
                     reasoning_collected.append(chunk.reasoning)
@@ -610,7 +616,12 @@ async def _chat_loop(core: WintermuteCore) -> None:
                 streamed_reasoning: list[str] = []
                 tool_log: list[str] = []
 
-                with Live(Text(f"● {status_text}", style="cyan"), console=console, refresh_per_second=12) as live:
+                with Live(
+                    Text(f"● {status_text}", style="cyan"),
+                    console=console,
+                    refresh_per_second=12,
+                    vertical_overflow="visible",
+                ) as live:
                     def _render_live() -> Group:
                         parts: list = [Text(f"● {status_text}", style="cyan")]
                         for tline in tool_log:
