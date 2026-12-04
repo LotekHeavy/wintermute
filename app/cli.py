@@ -931,10 +931,10 @@ async def _chat_loop(core: WintermuteCore) -> None:
             if cmd == "/rss":
                 tokens = arg.split() if arg else []
                 feed_filter: str | None = None
-                limit = 8
+                limit = 25
                 for tok in tokens:
                     if tok.isdigit():
-                        limit = max(1, min(30, int(tok)))
+                        limit = max(1, min(50, int(tok)))
                     elif feed_filter is None:
                         feed_filter = tok
                 console.print("[deck.accent]◈ NET UPLINK :: fetching RSS feeds...[/deck.accent]")

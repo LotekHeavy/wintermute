@@ -157,6 +157,13 @@ class WintermuteCore:
             f"[Runtime Context] Local date/time: {now_local.strftime('%A, %d.%m.%Y %H:%M')} ({tz_label}). "
             "Default location: Zumikon / Zürich, Switzerland."
         )
+        saved_feeds = self.rss.list_feeds()
+        if saved_feeds:
+            feed_names = ", ".join(f["name"] for f in saved_feeds)
+            runtime_line += (
+                f" Saved RSS feeds: {feed_names}. "
+                "Prefer fetch_rss_feeds when asked for news from these sources."
+            )
         sys_parts: list[str] = []
         base_prompt = self.settings.effective_system_prompt
         if base_prompt:

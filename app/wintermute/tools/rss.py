@@ -29,7 +29,7 @@ def _local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1].lower() if isinstance(tag, str) else ""
 
 
-def parse_feed_xml(xml_bytes: bytes, limit: int = 8) -> list[dict[str, str]]:
+def parse_feed_xml(xml_bytes: bytes, limit: int = 25) -> list[dict[str, str]]:
     """Parse RSS 2.0 or Atom XML bytes into a list of clean article dicts."""
     parser = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
     root = etree.fromstring(xml_bytes, parser=parser)
@@ -132,7 +132,7 @@ class RSSFeedManager:
         return True
 
     async def fetch_feed(
-        self, url: str, limit: int = 8, timeout: float = 15.0
+        self, url: str, limit: int = 25, timeout: float = 15.0
     ) -> list[dict[str, str]]:
         """Fetch and parse a single RSS/Atom feed URL."""
         safe_url = _validate_http_url(url)
@@ -146,7 +146,7 @@ class RSSFeedManager:
         return parse_feed_xml(resp.content, limit=limit)
 
     async def fetch_saved(
-        self, feed_name: str | None = None, limit: int = 8
+        self, feed_name: str | None = None, limit: int = 25
     ) -> dict[str, Any]:
         """Fetch one named feed or all saved feeds."""
         feeds = self._load()

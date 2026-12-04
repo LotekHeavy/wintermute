@@ -517,7 +517,7 @@ class ToolRegistry:
                                 "type": "string",
                                 "description": "Optional saved feed name filter (omit to fetch all saved feeds)",
                             },
-                            "limit": {"type": "integer", "default": 8},
+                            "limit": {"type": "integer", "default": 25},
                         },
                         "required": [],
                     },
@@ -625,7 +625,7 @@ class ToolRegistry:
 
             if name == "fetch_rss_feeds":
                 feed_name = arguments.get("feed_name")
-                lim = int(arguments.get("limit", 8))
+                lim = max(1, min(50, int(arguments.get("limit", 25))))
                 res = await self._core.rss.fetch_saved(
                     feed_name=str(feed_name) if feed_name else None,
                     limit=lim,
