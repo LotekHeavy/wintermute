@@ -1,0 +1,32 @@
+name: Wintermute Local
+version: 1.0.0
+schema: v1
+
+models:
+  - name: Wintermute Auto (0-ms Router)
+    provider: openai
+    model: wintermute-auto
+    apiBase: http://127.0.0.1:8081/v1
+    apiKey: local-no-auth
+    roles:
+      - chat
+      - edit
+      - apply
+
+  - name: Wintermute Fast
+    provider: openai
+    model: wintermute-fast
+    apiBase: http://127.0.0.1:8081/v1
+    apiKey: local-no-auth
+    roles:
+      - chat
+      - autocomplete
+
+  - name: Wintermute Think (Reasoning)
+    provider: openai
+    model: wintermute-think
+    apiBase: http://127.0.0.1:8081/v1
+    apiKey: local-no-auth
+    roles:
+      - chat
+      - edit

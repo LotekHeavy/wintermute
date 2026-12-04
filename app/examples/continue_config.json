@@ -1,0 +1,25 @@
+{
+  "models": [
+    {
+      "title": "Wintermute Auto (0-ms Router)",
+      "provider": "openai",
+      "model": "wintermute-auto",
+      "apiBase": "http://127.0.0.1:8081/v1",
+      "apiKey": "local-no-auth"
+    },
+    {
+      "title": "Wintermute Fast",
+      "provider": "openai",
+      "model": "wintermute-fast",
+      "apiBase": "http://127.0.0.1:8081/v1",
+      "apiKey": "local-no-auth"
+    },
+    {
+      "title": "Wintermute Think",
+      "provider": "openai",
+      "model": "wintermute-think",
+      "apiBase": "http://127.0.0.1:8081/v1",
+      "apiKey": "local-no-auth"
+    }
+  ]
+}

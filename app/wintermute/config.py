@@ -1,0 +1,215 @@
+"""Configuration management for Wintermute using pydantic-settings and YAML."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class LLMConfig(BaseModel):
+    """LLM inference client settings."""
+
+    model_alias: str = "gemma-4-12b"
+    timeout_seconds: float = 120.0
+    max_tokens: int = 4096
+    thinking_injection_mode: Literal["chat_template_kwargs", "system_prefix", "both"] = (
+        "chat_template_kwargs"
+    )
+
+
+class RouterConfig(BaseModel):
+    """Deterministic 0-ms heuristic router settings."""
+
+    fast_temperature: float = 0.15
+    think_temperature: float = 0.35
+    think_min_chars: int = 250
+    think_keywords: list[str] = Field(
+        default_factory=lambda: [
+            "architektur",
+            "architecture",
+            "debug",
+            "refactor",
+            "warum",
+            "edge case",
+            "optimier",
+            "root cause",
+            "trade-off",
+            "sicherheit",
+            "security",
+        ]
+    )
+
+
+class RAGConfig(BaseModel):
+    """Local Hybrid RAG settings."""
+
+    embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+    embedding_dim: int = 384
+    chunk_size: int = 1000
+    chunk_overlap: int = 200
+    top_k: int = 5
+    rrf_k: int = 60
+    vec_weight: float = 0.6
+    fts_weight: float = 0.4
+    allowed_extensions: list[str] = Field(
+        default_factory=lambda: [".pdf", ".docx", ".html", ".htm", ".xml"]
+    )
+
+
+class WebConfig(BaseModel):
+    """Web search and page fetch settings."""
+
+    timeout_seconds: float = 15.0
+    max_results: int = 5
+    max_page_chars: int = 25000
+    user_agent: str = "Wintermute/1.0 (+https://localhost)"
+
+
+class MCPServerConfig(BaseModel):
+    """External MCP server connection configuration."""
+
+    name: str
+    url: str
+    enabled: bool = True
+    timeout_seconds: float = 15.0
+    headers: dict[str, str] = Field(default_factory=dict)
+
+
+class YAMLConfig(BaseModel):
+    """Root structure of config.yaml."""
+
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+    router: RouterConfig = Field(default_factory=RouterConfig)
+    rag: RAGConfig = Field(default_factory=RAGConfig)
+    web: WebConfig = Field(default_factory=WebConfig)
+    mcp_servers: list[MCPServerConfig] = Field(default_factory=list)
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from .env and config.yaml."""
+
+    model_config = SettingsConfigDict(
+        env_file=str(Path(__file__).resolve().parent.parent / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    wintermute_root: Path = Path(r"D:\Wintermute")
+    wintermute_config_path: Path = Path(r"D:\Wintermute\app\config.yaml")
+    log_level: str = "INFO"
+
+    llama_server_path: Path = Path(r"D:\Wintermute\llama.cpp\llama-server.exe")
+    llama_model_path: str = ""
+    llama_host: str = "127.0.0.1"
+    llama_port: int = 8080
+    llama_base_url: str = "http://127.0.0.1:8080/v1"
+    llama_ctx_size: int = 16384
+    llama_parallel: int = 2
+    llama_ngl: int = 99
+
+    proxy_host: str = "127.0.0.1"
+    proxy_port: int = 8081
+
+    api_host: str = "127.0.0.1"
+    api_port: int = 8082
+    api_bearer_token: str = "CHANGE_ME_GENERATE_A_LONG_RANDOM_SECRET"
+
+    yaml_config: YAMLConfig = Field(default_factory=YAMLConfig)
+
+    @property
+    def app_dir(self) -> Path:
+        return self.wintermute_root / "app"
+
+    @property
+    def models_dir(self) -> Path:
+        return self.wintermute_root / "models"
+
+    @property
+    def docs_dir(self) -> Path:
+        return self.wintermute_root / "docs"
+
+    @property
+    def rag_dir(self) -> Path:
+        return self.wintermute_root / "rag"
+
+    @property
+    def rag_db_path(self) -> Path:
+        return self.rag_dir / "wintermute.sqlite"
+
+    @property
+    def rag_cache_dir(self) -> Path:
+        return self.rag_dir / "model_cache"
+
+    @property
+    def data_dir(self) -> Path:
+        return self.wintermute_root / "data"
+
+    @property
+    def web_archive_dir(self) -> Path:
+        return self.data_dir / "web"
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.wintermute_root / "logs"
+
+    @property
+    def start_script_path(self) -> Path:
+        return self.app_dir / "start_server.ps1"
+
+
+def load_yaml_config(config_path: Path) -> YAMLConfig:
+    """Load and validate config.yaml, returning defaults if the file is absent."""
+    if not config_path.exists():
+        return YAMLConfig()
+    with config_path.open("r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh) or {}
+    return YAMLConfig.model_validate(raw)
+
+
+def ensure_directories(settings: Settings) -> None:
+    """Idempotently create all required Wintermute directories."""
+    for directory in (
+        settings.wintermute_root,
+        settings.app_dir,
+        settings.models_dir,
+        settings.docs_dir,
+        settings.rag_dir,
+        settings.rag_cache_dir,
+        settings.data_dir,
+        settings.web_archive_dir,
+        settings.logs_dir,
+    ):
+        directory.mkdir(parents=True, exist_ok=True)
+
+
+def resolve_safe_path(base_dir: Path, target: str | Path) -> Path:
+    """Resolve target path and verify it stays inside base_dir (blocks path traversal)."""
+    base_resolved = base_dir.resolve()
+    candidate = Path(target)
+    if not candidate.is_absolute():
+        candidate = base_resolved / candidate
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(base_resolved):
+        raise ValueError(
+            f"Path traversal blocked: '{target}' resolves outside '{base_resolved}'"
+        )
+    return resolved
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached Settings instance with YAML config loaded."""
+    settings = Settings()
+    settings.yaml_config = load_yaml_config(settings.wintermute_config_path)
+    ensure_directories(settings)
+    return settings
+
+
+def clear_settings_cache() -> None:
+    """Clear the cached Settings (useful in tests)."""
+    get_settings.cache_clear()

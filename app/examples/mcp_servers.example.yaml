@@ -1,0 +1,13 @@
+mcp_servers:
+  - name: opencaselaw
+    url: https://opencaselaw.ch/mcp/
+    enabled: true
+    timeout_seconds: 15.0
+
+  # Example second external MCP server:
+  # - name: custom_docs
+  #   url: https://example.com/mcp/
+  #   enabled: false
+  #   timeout_seconds: 15.0
+  #   headers:
+  #     Authorization: "Bearer YOUR_EXTERNAL_TOKEN"

@@ -1,0 +1,40 @@
+# Secrets & Environment
+.env
+**/.env
+*.key
+*.pem
+*token*
+!.env.example
+
+# Binaries, Models & Runtime Data
+/llama.cpp/
+/models/
+*.gguf
+*.bin
+*.onnx
+/logs/
+*.log
+/rag/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+/data/
+/docs/
+**/.cache/
+
+# Python & Virtual Environments
+.venv/
+app/.venv/
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# IDE & OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

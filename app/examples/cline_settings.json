@@ -1,0 +1,12 @@
+{
+  "apiProvider": "openai",
+  "openAiBaseUrl": "http://127.0.0.1:8081/v1",
+  "openAiApiKey": "local-no-auth",
+  "openAiModelId": "wintermute-auto",
+  "openAiModelInfo": {
+    "maxTokens": 4096,
+    "contextWindow": 16384,
+    "supportsImages": false,
+    "supportsPromptCache": false
+  }
+}
