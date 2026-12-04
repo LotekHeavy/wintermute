@@ -64,6 +64,7 @@ Unterstützte Formate in `D:\Wintermute\docs\`: `.pdf`, `.docx`, `.html`, `.htm`
   `/save-rag --depth 1 <url>`, `/ingest-url [--ext .tar.gz] <url>` (bzw. `cli.py ingest-url <url> [--gpu-embed]` zum Herunterladen, Entpacken & Indexieren beliebiger Dokumente/Archive), `/rag-list`, `/rag-delete <id...>`, `/rag-refresh [-b] [id...]` (manueller Abruf per SHA-256-Diff).
 - **Relevanz-Filter & Optionales CPU-Reranking:** `rag.min_rrf_score` in `config.yaml` filtert schwache Treffer; optional `rag.rerank_enabled: true` (`BAAI/bge-reranker-v2-m3-int8` auf CPU).
 - **Chat-Verwaltung:** `/new`, `/chats` (`/list`), `/load <nr|id>`, `/save [titel]`, `/delete <nr...|all>`, Auto-Save beim `/exit`.
+- **Hintergrund-Job (max. 1 aktiv):** `/bg <prompt>` (speichert Ergebnis unter `/chats`), `/bg-ingest <url>` (CPU-Ingest im Hintergrund), `/jobs`, `/job-cancel`.
 - **Steuerung:** `/think`, `/fast`, `/auto`, `/temp <0.0-2.0|auto>`, `/show-think`, `/rag`, `/file <pfad>`, `/copy [code]`, `/stats`, `/mcp`, `/mcp-call`, `/help`.
 
 ## 6. VS Code Proxy (`8081`) & Remote API/MCP (`8082`)

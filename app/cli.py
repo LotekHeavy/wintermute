@@ -24,6 +24,7 @@ from rich.text import Text
 
 from wintermute.client import LLMServerUnavailableError, StreamStats
 from wintermute.core import PreparedTurn, ToolEvent, WintermuteCore
+from wintermute.jobs import BackgroundJob, BackgroundJobManager
 from wintermute.router import ForceMode, WebMode
 from wintermute.sessions import SessionSummary, format_display_datetime
 from wintermute.tools.browser_fetch import open_login_browser
@@ -140,6 +141,10 @@ def _print_help() -> None:
     table.add_row("/mcp", "List available tools from external MCP servers")
     table.add_row("/mcp-call <srv> <tool> [json]", "Call an external MCP tool and add result to context")
     table.add_row("/new", "Auto-save current chat and start a fresh conversation")
+    table.add_row("/bg <prompt>", "Run 1 background agent task (auto-saves to /chats)")
+    table.add_row("/bg-ingest [--ext .tar.gz] <url>", "Run 1 background CPU web-resource/archive ingest")
+    table.add_row("/jobs", "Show status of background job (max 1 active)")
+    table.add_row("/job-cancel", "Cancel the currently running background job")
     table.add_row("/chats | /list", "List saved chats with date/time, title, and message count")
     table.add_row("/load <nr | id>", "Auto-save current chat and load a saved chat")
     table.add_row("/save [title]", "Save current chat now (optional custom title)")
@@ -239,6 +244,19 @@ async def _chat_loop(core: WintermuteCore) -> None:
     current_session_id: str | None = None
     current_session_title: str | None = None
     last_listed_sessions: list[SessionSummary] = []
+    job_manager = BackgroundJobManager(core)
+
+    def _on_job_done(job: BackgroundJob) -> None:
+        if job.status == "done":
+            console.print(
+                f"\n[deck.ok]✓ BG JOB COMPLETE [{job.id}] ::[/deck.ok] {job.result_summary}"
+            )
+        elif job.status == "failed":
+            console.print(
+                f"\n[deck.err]✗ BG JOB FAILED [{job.id}] ::[/deck.err] {job.error}"
+            )
+        elif job.status == "cancelled":
+            console.print(f"\n[deck.warn]◈ BG JOB CANCELLED [{job.id}][/deck.warn]")
 
     session = _create_prompt_session(core.settings.logs_dir / "cli_history.txt")
 
@@ -286,6 +304,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
             else:
                 prompt = console.input(format_prompt_plain(current_session_title)).strip()
         except (EOFError, KeyboardInterrupt):
+            job_manager.cancel_running()
             await _autosave_current()
             console.print("\n[deck.meta]// DECK DISCONNECTED.[/deck.meta]")
             break
@@ -299,10 +318,99 @@ async def _chat_loop(core: WintermuteCore) -> None:
             arg = parts[1].strip() if len(parts) > 1 else ""
 
             if cmd in ("/exit", "/quit"):
+                job_manager.cancel_running()
                 await _autosave_current()
                 break
             if cmd == "/help":
                 _print_help()
+                continue
+            if cmd == "/bg":
+                if not arg:
+                    console.print("[red]Usage: /bg <prompt>[/red]")
+                    continue
+                try:
+                    job = job_manager.start_agent_job(
+                        prompt=arg,
+                        force_mode=force_mode,
+                        use_rag=use_rag,
+                        web_mode=web_mode,
+                        temperature=temp_override,
+                        enable_tools=tools_enabled,
+                        on_done=_on_job_done,
+                    )
+                    console.print(
+                        f"[deck.accent]◈ BG AGENT STARTED [{job.id}] ::[/deck.accent] "
+                        f"result will auto-save to /chats"
+                    )
+                except RuntimeError as exc:
+                    console.print(f"[deck.warn]{exc}[/deck.warn]")
+                continue
+            if cmd == "/bg-ingest":
+                if not arg:
+                    console.print(
+                        "[red]Usage: /bg-ingest [--ext .tar.gz] [--max-files N] <url>[/red]"
+                    )
+                    continue
+                tokens = arg.split()
+                exts: list[str] = []
+                max_files: int | None = None
+                target_url = ""
+                i = 0
+                while i < len(tokens):
+                    tok = tokens[i]
+                    if tok == "--ext" and i + 1 < len(tokens):
+                        exts.append(tokens[i + 1])
+                        i += 1
+                    elif tok.startswith("--ext="):
+                        exts.append(tok.split("=", 1)[1])
+                    elif tok == "--max-files" and i + 1 < len(tokens) and tokens[i + 1].isdigit():
+                        max_files = max(1, int(tokens[i + 1]))
+                        i += 1
+                    elif tok.startswith("--max-files=") and tok.split("=", 1)[1].isdigit():
+                        max_files = max(1, int(tok.split("=", 1)[1]))
+                    elif not target_url:
+                        target_url = tok
+                    i += 1
+                if not target_url:
+                    console.print(
+                        "[red]Usage: /bg-ingest [--ext .tar.gz] [--max-files N] <url>[/red]"
+                    )
+                    continue
+                try:
+                    job = job_manager.start_ingest_job(
+                        url=target_url,
+                        extensions=exts or None,
+                        max_files=max_files,
+                        on_done=_on_job_done,
+                    )
+                    console.print(
+                        f"[deck.accent]◈ BG INGEST STARTED [{job.id}] ::[/deck.accent] "
+                        f"running on CPU ({target_url})"
+                    )
+                except RuntimeError as exc:
+                    console.print(f"[deck.warn]{exc}[/deck.warn]")
+                continue
+            if cmd == "/jobs":
+                jobs = job_manager.list_jobs()
+                if not jobs:
+                    console.print("[deck.meta]No background jobs in this session.[/deck.meta]")
+                    continue
+                table = Table(title="Background Jobs (max 1 active)")
+                table.add_column("ID", style="cyan", width=9)
+                table.add_column("Typ", width=7)
+                table.add_column("Status", width=10)
+                table.add_column("Progress / Result")
+                table.add_column("Target", style="dim")
+                for j in jobs[:10]:
+                    detail = j.result_summary or j.error or j.progress
+                    table.add_row(j.id, j.kind, j.status, detail[:60], j.description[:40])
+                console.print(table)
+                continue
+            if cmd == "/job-cancel":
+                if job_manager.cancel_running():
+                    console.print("[deck.warn]◈ Cancellation requested for active background job.[/deck.warn]")
+                else:
+                    console.print("[deck.meta]No active background job running.[/deck.meta]")
                 continue
             if cmd == "/think":
                 force_mode = "think"
