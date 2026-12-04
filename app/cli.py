@@ -104,6 +104,7 @@ def _print_help() -> None:
     table.add_column("Command", style="cyan")
     table.add_column("Description")
     table.add_row("/think | /fast | /auto", "Set reasoning mode (default: auto)")
+    table.add_row("/temp <0.0-2.0 | auto>", "Override sampling temperature or reset to auto")
     table.add_row("/show-think", "Toggle displaying model reasoning before answers")
     table.add_row("/tools", "Toggle autonomous tool-calling (default: ON)")
     table.add_row("/rag", "Toggle local Hybrid RAG injection")
@@ -132,6 +133,7 @@ async def _run_streaming_turn(
     use_rag: bool,
     use_web: bool = False,
     web_mode: WebMode | None = None,
+    temperature: float | None = None,
     show_think: bool = False,
 ) -> tuple[str, StreamStats | None, PreparedTurn]:
     prepared, stream = await core.stream_chat(
@@ -140,10 +142,12 @@ async def _run_streaming_turn(
         use_rag=use_rag,
         use_web=use_web,
         web_mode=web_mode,
+        temperature=temperature,
     )
+    eff_temp = temperature if temperature is not None else prepared.decision.temperature
     console.print(
         f"[dim]Route: {prepared.decision.mode} ({prepared.decision.reason}), "
-        f"temp={prepared.decision.temperature}[/dim]"
+        f"temp={eff_temp}[/dim]"
     )
     if prepared.rag_chunks:
         console.print(f"[dim]RAG hits: {len(prepared.rag_chunks)} chunks[/dim]")
@@ -199,6 +203,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
     web_mode: WebMode = "auto"
     tools_enabled = core.settings.yaml_config.agent.enable_tools
     show_think = False
+    temp_override: float | None = None
     last_web_results: list[WebSearchResult] = []
     last_reply = ""
     pending_files: list[str] = []
@@ -301,6 +306,26 @@ async def _chat_loop(core: WintermuteCore) -> None:
                     f"[green]Autonomous tools: {'ON' if tools_enabled else 'OFF'}[/green]"
                 )
                 continue
+            if cmd == "/temp":
+                if not arg:
+                    cur = f"{temp_override}" if temp_override is not None else "auto (0.15 fast / 0.35 think)"
+                    console.print(f"[cyan]Current temperature:[/cyan] {cur}")
+                    continue
+                if arg.lower() == "auto":
+                    temp_override = None
+                    console.print("[green]Temperature reset to AUTO (0.15 fast / 0.35 think).[/green]")
+                    continue
+                try:
+                    val = float(arg.replace(",", "."))
+                except ValueError:
+                    console.print("[red]Usage: /temp <0.0-2.0 | auto>[/red]")
+                    continue
+                if not (0.0 <= val <= 2.0):
+                    console.print("[red]Temperature must be between 0.0 and 2.0.[/red]")
+                    continue
+                temp_override = val
+                console.print(f"[green]Temperature set to {temp_override}.[/green]")
+                continue
             if cmd == "/rag":
                 use_rag = not use_rag
                 console.print(f"[green]Local RAG: {'ON' if use_rag else 'OFF'}[/green]")
@@ -357,9 +382,10 @@ async def _chat_loop(core: WintermuteCore) -> None:
                 )
                 pct = (est_tokens / slot_ctx) * 100.0
                 vram = _query_nvidia_vram()
+                temp_label = str(temp_override) if temp_override is not None else "auto"
                 console.print(
                     f"[cyan]History:[/cyan] {len(history)} msgs (~{est_tokens} / {slot_ctx} slot tokens, {pct:.1f}%)\n"
-                    f"[cyan]Modes:[/cyan] route={force_mode}, tools={'ON' if tools_enabled else 'OFF'}, "
+                    f"[cyan]Modes:[/cyan] route={force_mode}, temp={temp_label}, tools={'ON' if tools_enabled else 'OFF'}, "
                     f"show_think={'ON' if show_think else 'OFF'}, rag={'ON' if use_rag else 'OFF'}, web={web_mode}\n"
                     f"[cyan]GPU VRAM:[/cyan] {vram}"
                 )
@@ -612,6 +638,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
                             force_mode=force_mode,
                             use_rag=use_rag,
                             web_mode=web_mode,
+                            temperature=temp_override,
                             enable_tools=True,
                             shell_confirm_cb=_confirm_shell_live,
                             on_tool_event=_on_tool_live,
@@ -632,9 +659,14 @@ async def _chat_loop(core: WintermuteCore) -> None:
                     status_text = "Fertig."
                     live.update(_render_live())
 
+                eff_temp = (
+                    temp_override
+                    if temp_override is not None
+                    else res.prepared.decision.temperature
+                )
                 console.print(
                     f"[dim]Route: {res.prepared.decision.mode} ({res.prepared.decision.reason}), "
-                    f"temp={res.prepared.decision.temperature}[/dim]"
+                    f"temp={eff_temp}[/dim]"
                 )
                 console.print(
                     f"[dim]{_format_stats(res.prepared.decision.mode, res.prepared.decision.reason, res.stats)}[/dim]"
@@ -660,6 +692,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
                     force_mode=force_mode,
                     use_rag=use_rag,
                     web_mode=web_mode,
+                    temperature=temp_override,
                     show_think=show_think,
                 )
                 if prepared.web_results:
@@ -696,6 +729,9 @@ def ask(
     save_rag: Annotated[
         Optional[str], typer.Option("--save-rag", help="Store a URL into local RAG before answering")
     ] = None,
+    temp: Annotated[
+        Optional[float], typer.Option("--temp", min=0.0, max=2.0, help="Override sampling temperature (0.0-2.0)")
+    ] = None,
 ) -> None:
     """Run a one-shot prompt (supports --file and PowerShell stdin piping)."""
     core = WintermuteCore()
@@ -731,6 +767,7 @@ def ask(
             force_mode=force_mode,
             use_rag=rag,
             use_web=web,
+            temperature=temp,
         )
 
     try:

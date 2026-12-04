@@ -382,6 +382,7 @@ class WintermuteCore:
         use_rag: bool = False,
         use_web: bool = False,
         web_mode: WebMode | None = None,
+        temperature: float | None = None,
         enable_tools: bool | None = None,
         shell_confirm_cb: ShellConfirmFn | None = None,
         on_tool_event: Callable[[ToolEvent], None] | None = None,
@@ -411,7 +412,9 @@ class WintermuteCore:
             )
             saw_r = False
             saw_c = False
-            async for ch in self.llm.stream_chat(messages=msgs, decision=prepared.decision):
+            async for ch in self.llm.stream_chat(
+                messages=msgs, decision=prepared.decision, temperature=temperature
+            ):
                 if ch.reasoning:
                     if not saw_r and on_status is not None:
                         on_status("Denkprozess läuft...")
@@ -463,6 +466,7 @@ class WintermuteCore:
                 async for ch in self.llm.stream_chat(
                     messages=working_messages,
                     decision=prepared.decision,
+                    temperature=temperature,
                     tools=openai_tools,
                 ):
                     if ch.reasoning:
