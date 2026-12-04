@@ -180,6 +180,14 @@ class Settings(BaseSettings):
         return self.data_dir / "chats"
 
     @property
+    def browser_profile_dir(self) -> Path:
+        return self.data_dir / "browser_profile"
+
+    @property
+    def playwright_browsers_dir(self) -> Path:
+        return self.data_dir / "playwright_browsers"
+
+    @property
     def logs_dir(self) -> Path:
         return self.wintermute_root / "logs"
 
@@ -221,6 +229,8 @@ def ensure_directories(settings: Settings) -> None:
         settings.data_dir,
         settings.web_archive_dir,
         settings.chats_dir,
+        settings.browser_profile_dir,
+        settings.playwright_browsers_dir,
         settings.logs_dir,
     ):
         directory.mkdir(parents=True, exist_ok=True)

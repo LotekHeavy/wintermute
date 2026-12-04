@@ -31,10 +31,13 @@ class FetchedPage:
 
 
 def _validate_http_url(url: str) -> str:
-    parsed = urlparse(url.strip())
+    candidate = url.strip()
+    if "://" not in candidate and "." in candidate and " " not in candidate:
+        candidate = f"https://{candidate}"
+    parsed = urlparse(candidate)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError(f"Invalid HTTP/HTTPS URL: '{url}'")
-    return url.strip()
+    return candidate
 
 
 def _ddgs_search_sync(query: str, max_results: int) -> list[WebSearchResult]:

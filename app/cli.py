@@ -24,6 +24,7 @@ from wintermute.client import LLMServerUnavailableError, StreamStats
 from wintermute.core import PreparedTurn, ToolEvent, WintermuteCore
 from wintermute.router import ForceMode, WebMode
 from wintermute.sessions import SessionSummary, format_display_datetime
+from wintermute.tools.browser_fetch import open_login_browser
 from wintermute.tools.web_search import WebSearchResult
 
 app = typer.Typer(
@@ -109,7 +110,8 @@ def _print_help() -> None:
     table.add_row("/tools", "Toggle autonomous tool-calling (default: ON)")
     table.add_row("/rag", "Toggle local Hybrid RAG injection")
     table.add_row("/web [on|off|auto]", "Set or cycle Web Search mode (default: auto)")
-    table.add_row("/save-rag <url | 1 2>", "Save URL or last Web hit numbers to local RAG")
+    table.add_row("/web-login <url>", "Open local browser to sign into a site (saves session)")
+    table.add_row("/save-rag [-b] <url | 1 2>", "Save URL or Web hit numbers to RAG (-b uses browser session)")
     table.add_row("/file <path>", "Attach a local file to your next prompt")
     table.add_row("/copy [code]", "Copy last reply (or last code block) to clipboard")
     table.add_row("/stats", "Show context token estimate and RTX 5070 VRAM usage")
@@ -488,13 +490,42 @@ async def _chat_loop(core: WintermuteCore) -> None:
                 last_listed_sessions = core.sessions.list_sessions()
                 console.print(f"[green]Deleted {len(deleted)} chat(s).[/green]")
                 continue
+            if cmd == "/web-login":
+                if not arg:
+                    console.print("[red]Usage: /web-login <url>[/red]")
+                    continue
+                console.print(
+                    "[cyan]Opening Chromium with persistent profile. "
+                    "Log in on the site and close the browser window when done...[/cyan]"
+                )
+                try:
+                    await asyncio.to_thread(
+                        open_login_browser,
+                        arg,
+                        core.settings.browser_profile_dir,
+                        core.settings.playwright_browsers_dir,
+                    )
+                    console.print("[green]Browser closed; login session saved locally.[/green]")
+                except Exception as exc:
+                    console.print(f"[red]Browser login failed: {exc}[/red]")
+                continue
             if cmd == "/save-rag":
                 if not arg:
-                    console.print("[red]Usage: /save-rag <url | 1 2 ...>[/red]")
+                    console.print("[red]Usage: /save-rag [--browser|-b] <url | 1 2 ...>[/red]")
                     continue
                 tokens = arg.split()
-                urls_to_save: list[str] = []
+                use_browser = False
+                filtered_tokens: list[str] = []
                 for tok in tokens:
+                    if tok in ("--browser", "-b"):
+                        use_browser = True
+                    else:
+                        filtered_tokens.append(tok)
+                if not filtered_tokens:
+                    console.print("[red]Usage: /save-rag [--browser|-b] <url | 1 2 ...>[/red]")
+                    continue
+                urls_to_save: list[str] = []
+                for tok in filtered_tokens:
                     if tok.isdigit():
                         idx = int(tok) - 1
                         if 0 <= idx < len(last_web_results):
@@ -507,7 +538,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
                         urls_to_save.append(tok)
                 for url in urls_to_save:
                     try:
-                        res = await core.store_web(url)
+                        res = await core.store_web(url, use_browser=use_browser)
                         console.print(
                             f"[green]Stored '{res.title}' ({res.chunks_added} chunks, "
                             f"dedup={res.deduplicated}) -> {res.archive_path}[/green]"
@@ -817,6 +848,23 @@ def search(
         excerpt = ch.content.replace("\n", " ")[:180]
         table.add_row(str(idx), f"{ch.score:.4f}", origin, excerpt)
     console.print(table)
+
+
+@app.command("web-login")
+def web_login(
+    url: Annotated[str, typer.Argument(help="Website URL to log into manually")],
+) -> None:
+    """Open Chromium with Wintermute's persistent profile to log into a site."""
+    core = WintermuteCore()
+    console.print(
+        "[cyan]Opening Chromium. Log in and close the browser window to save the session...[/cyan]"
+    )
+    open_login_browser(
+        url=url,
+        profile_dir=core.settings.browser_profile_dir,
+        browsers_dir=core.settings.playwright_browsers_dir,
+    )
+    console.print("[green]Login session saved.[/green]")
 
 
 @app.command()

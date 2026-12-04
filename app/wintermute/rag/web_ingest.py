@@ -16,6 +16,7 @@ from wintermute.rag.db import (
 )
 from wintermute.rag.embeddings import EmbeddingEngine
 from wintermute.rag.indexer import chunk_text
+from wintermute.tools.browser_fetch import fetch_url_with_browser
 from wintermute.tools.web_search import fetch_url_text
 
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9_-]+")
@@ -40,11 +41,24 @@ class WebIngestor:
         self._embedder = embedder
 
     async def store_url(
-        self, url: str, title: str | None = None, content: str | None = None
+        self,
+        url: str,
+        title: str | None = None,
+        content: str | None = None,
+        use_browser: bool = False,
     ) -> WebIngestResult:
         """Store a web page (fetched or pre-supplied) into RAG and archive raw text."""
         if content is None:
-            page = await fetch_url_text(url, config=self._settings.yaml_config.web)
+            if use_browser:
+                page = await fetch_url_with_browser(
+                    url,
+                    profile_dir=self._settings.browser_profile_dir,
+                    browsers_dir=self._settings.playwright_browsers_dir,
+                    timeout_seconds=max(self._settings.yaml_config.web.timeout_seconds, 25.0),
+                    max_chars=self._settings.yaml_config.web.max_page_chars,
+                )
+            else:
+                page = await fetch_url_text(url, config=self._settings.yaml_config.web)
             final_url = page.url
             final_title = title or page.title or final_url
             final_text = page.text

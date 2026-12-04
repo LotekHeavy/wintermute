@@ -252,10 +252,16 @@ class WintermuteCore:
         return self.indexer.ingest(use_gpu=use_gpu, docs_dir=docs_dir)
 
     async def store_web(
-        self, url: str, title: str | None = None, content: str | None = None
+        self,
+        url: str,
+        title: str | None = None,
+        content: str | None = None,
+        use_browser: bool = False,
     ) -> WebIngestResult:
         """Fetch/store a web page into local RAG."""
-        return await self.web_ingestor.store_url(url=url, title=title, content=content)
+        return await self.web_ingestor.store_url(
+            url=url, title=title, content=content, use_browser=use_browser
+        )
 
     async def generate_chat_title(self, messages: list[dict[str, Any]]) -> str:
         """Generate a concise 3-6 word chat title via LLM, with 0-ms fallback."""

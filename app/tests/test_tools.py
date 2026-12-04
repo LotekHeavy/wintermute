@@ -15,6 +15,7 @@ from wintermute.tools.local_tools import (
     python_calc,
     read_local_file,
 )
+from wintermute.tools.web_search import FetchedPage, _validate_http_url
 
 
 def test_python_calc_safe_and_blocks_unsafe() -> None:
@@ -108,3 +109,44 @@ async def test_run_agent_turn_executes_tool_call_and_synthesizes(
     assert deltas == ["Das Ergebnis ", "ist 42."]
     assert any("python_calc" in s for s in statuses)
     assert any("gestreamt" in s for s in statuses)
+
+
+def test_validate_http_url_adds_https_and_blocks_file_scheme() -> None:
+    assert _validate_http_url("mymilkyway.ch") == "https://mymilkyway.ch"
+    assert _validate_http_url("https://example.com/a") == "https://example.com/a"
+    with pytest.raises(ValueError):
+        _validate_http_url("file:///etc/passwd")
+
+
+@pytest.mark.asyncio
+async def test_store_web_use_browser_calls_playwright_fetcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = Settings(
+        wintermute_root=tmp_path,
+        wintermute_config_path=tmp_path / "app" / "config.yaml",
+        yaml_config=YAMLConfig(),
+    )
+    ensure_directories(settings)
+    core = WintermuteCore(settings=settings)
+
+    async def _fake_browser_fetch(url, **kwargs):
+        return FetchedPage(
+            url="https://mymilkyway.ch/",
+            title="MyMilkyWay SPA",
+            text="Astrophotography gallery loaded via JS.",
+        )
+
+    monkeypatch.setattr(
+        "wintermute.rag.web_ingest.fetch_url_with_browser", _fake_browser_fetch
+    )
+    monkeypatch.setattr(
+        core.embedder,
+        "embed_texts",
+        lambda texts, use_gpu=False: [[0.01] * 384 for _ in texts],
+    )
+
+    res = await core.store_web("mymilkyway.ch", use_browser=True)
+    assert res.title == "MyMilkyWay SPA"
+    assert res.chunks_added >= 1
+    assert Path(res.archive_path).is_file()
