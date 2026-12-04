@@ -21,6 +21,7 @@ Das Skript:
 ## 2. Schnellstart (1-Klick oder PowerShell)
 
 - **1-Klick-Start:** Doppelklick auf `D:\Wintermute\Start_Wintermute.bat` startet `llama-server.exe` (`8080`), VS Code Proxy (`8081`), Remote-API/MCP (`8082`) und öffnet direkt `cli.py chat`.
+- **Nur Chat-Fenster öffnen:** Doppelklick auf `D:\Wintermute\Chat_Wintermute.bat` öffnet das Chat-Terminal sofort wieder, wenn die Server bereits im Hintergrund laufen.
 - **1-Klick-Stopp:** Doppelklick auf `D:\Wintermute\Stop_Wintermute.bat` stoppt alle Dienste sauber und gibt den VRAM frei.
 - **Manuell per PowerShell:**
   ```powershell
