@@ -13,11 +13,12 @@ from pathlib import Path
 from typing import Annotated, Optional
 
 import typer
-from rich.console import Console
+from rich.console import Console, Group
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from wintermute.client import LLMServerUnavailableError, StreamStats
 from wintermute.config import resolve_safe_path
@@ -422,25 +423,84 @@ async def _chat_loop(core: WintermuteCore) -> None:
 
         try:
             if tools_enabled:
-                res = await core.run_agent_turn(
-                    messages=history,
-                    force_mode=force_mode,
-                    use_rag=use_rag,
-                    web_mode=web_mode,
-                    enable_tools=True,
-                    shell_confirm_cb=_confirm_shell,
-                    on_tool_event=_on_tool_event,
-                )
+                status_text = "Starte Anfrage..."
+                streamed_content: list[str] = []
+                streamed_reasoning: list[str] = []
+                tool_log: list[str] = []
+
+                with Live(Text(f"● {status_text}", style="cyan"), console=console, refresh_per_second=12) as live:
+                    def _render_live() -> Group:
+                        parts: list = [Text(f"● {status_text}", style="cyan")]
+                        for tline in tool_log:
+                            parts.append(Text(tline, style="dim"))
+                        if show_think and streamed_reasoning:
+                            parts.append(
+                                Panel(
+                                    "".join(streamed_reasoning).strip(),
+                                    title="Thinking",
+                                    border_style="dim",
+                                )
+                            )
+                        if streamed_content:
+                            parts.append(Markdown("".join(streamed_content)))
+                        return Group(*parts)
+
+                    def _on_status(msg: str) -> None:
+                        nonlocal status_text
+                        status_text = msg
+                        live.update(_render_live())
+
+                    def _on_content(delta: str) -> None:
+                        streamed_content.append(delta)
+                        live.update(_render_live())
+
+                    def _on_reasoning(delta: str) -> None:
+                        streamed_reasoning.append(delta)
+                        if show_think:
+                            live.update(_render_live())
+
+                    def _on_tool_live(evt: ToolEvent) -> None:
+                        args_str = json.dumps(evt.arguments, ensure_ascii=False)
+                        tool_log.append(f"  ↳ [Tool] {evt.name}({args_str[:120]})")
+                        live.update(_render_live())
+
+                    def _confirm_shell_live(cmd: str) -> bool:
+                        live.stop()
+                        try:
+                            return _confirm_shell(cmd)
+                        finally:
+                            live.start()
+
+                    try:
+                        res = await core.run_agent_turn(
+                            messages=history,
+                            force_mode=force_mode,
+                            use_rag=use_rag,
+                            web_mode=web_mode,
+                            enable_tools=True,
+                            shell_confirm_cb=_confirm_shell_live,
+                            on_tool_event=_on_tool_live,
+                            on_status=_on_status,
+                            on_content_delta=_on_content,
+                            on_reasoning_delta=_on_reasoning,
+                        )
+                    except (asyncio.CancelledError, KeyboardInterrupt):
+                        console.print("\n[yellow]Stream cancelled by user (Ctrl+C).[/yellow]")
+                        partial = "".join(streamed_content)
+                        if partial:
+                            last_reply = partial
+                            history.append({"role": "assistant", "content": partial})
+                        else:
+                            history.pop()
+                        continue
+
+                    status_text = "Fertig."
+                    live.update(_render_live())
+
                 console.print(
                     f"[dim]Route: {res.prepared.decision.mode} ({res.prepared.decision.reason}), "
                     f"temp={res.prepared.decision.temperature}[/dim]"
                 )
-                if show_think and res.reasoning.strip():
-                    console.print(
-                        Panel(res.reasoning.strip(), title="Thinking", border_style="dim")
-                    )
-                if res.content:
-                    console.print(Markdown(res.content))
                 console.print(
                     f"[dim]{_format_stats(res.prepared.decision.mode, res.prepared.decision.reason, res.stats)}[/dim]"
                 )

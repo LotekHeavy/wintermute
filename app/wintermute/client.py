@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -28,7 +28,7 @@ class StreamStats:
     tokens_per_second: float
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class ChatChunk:
     """Single streaming delta or final stats chunk."""
 
@@ -36,6 +36,7 @@ class ChatChunk:
     reasoning: str = ""
     finish_reason: str | None = None
     stats: StreamStats | None = None
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
 
 
 class WintermuteLLMClient:
@@ -94,6 +95,7 @@ class WintermuteLLMClient:
         decision: RouteDecision,
         max_tokens: int | None = None,
         temperature: float | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[ChatChunk]:
         """Stream chat completions from llama-server.exe and yield ChatChunks."""
         payload = self._build_payload(
@@ -103,12 +105,17 @@ class WintermuteLLMClient:
             max_tokens=max_tokens,
             temperature=temperature,
         )
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+
         url = f"{self._base_url}/chat/completions"
         start_t = time.perf_counter()
         first_token_t: float | None = None
         chunk_count = 0
         reported_completion_tokens: int | None = None
         last_finish_reason: str | None = None
+        tool_call_acc: dict[int, dict[str, Any]] = {}
 
         timeout = httpx.Timeout(self._config.timeout_seconds, connect=5.0)
         try:
@@ -146,9 +153,30 @@ class WintermuteLLMClient:
                         if finish_reason:
                             last_finish_reason = finish_reason
 
-                        if (content or reasoning) and first_token_t is None:
+                        delta_tool_calls = delta.get("tool_calls") or []
+                        for tc in delta_tool_calls:
+                            idx = int(tc.get("index", 0))
+                            entry = tool_call_acc.setdefault(
+                                idx,
+                                {
+                                    "id": "",
+                                    "type": "function",
+                                    "function": {"name": "", "arguments": ""},
+                                },
+                            )
+                            if tc.get("id"):
+                                entry["id"] = str(tc["id"])
+                            if tc.get("type"):
+                                entry["type"] = str(tc["type"])
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                entry["function"]["name"] += str(fn["name"])
+                            if fn.get("arguments"):
+                                entry["function"]["arguments"] += str(fn["arguments"])
+
+                        if (content or reasoning or delta_tool_calls) and first_token_t is None:
                             first_token_t = time.perf_counter()
-                        if content or reasoning:
+                        if content or reasoning or delta_tool_calls:
                             chunk_count += 1
 
                         if content or reasoning or finish_reason:
@@ -183,6 +211,7 @@ class WintermuteLLMClient:
             else (end_t - start_t)
         )
         tps = completion_tokens / gen_seconds if gen_seconds > 0 else 0.0
+        assembled_tools = [tool_call_acc[k] for k in sorted(tool_call_acc)]
         yield ChatChunk(
             finish_reason=last_finish_reason,
             stats=StreamStats(
@@ -191,6 +220,7 @@ class WintermuteLLMClient:
                 completion_tokens=completion_tokens,
                 tokens_per_second=tps,
             ),
+            tool_calls=assembled_tools,
         )
 
     async def chat(

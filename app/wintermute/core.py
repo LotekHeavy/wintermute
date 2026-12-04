@@ -105,6 +105,7 @@ class WintermuteCore:
         use_web: bool = False,
         web_mode: WebMode | None = None,
         rag_top_k: int | None = None,
+        on_status: Callable[[str], None] | None = None,
     ) -> PreparedTurn:
         """Sanitize history, route fast/think, and optionally inject RAG/Web context."""
         sanitized = sanitize_messages(messages)
@@ -118,6 +119,8 @@ class WintermuteCore:
         context_blocks: list[str] = []
 
         if use_rag and user_query:
+            if on_status is not None:
+                on_status("Lokales RAG wird durchsucht...")
             rag_chunks = await asyncio.to_thread(
                 self.retriever.search, user_query, rag_top_k
             )
@@ -130,6 +133,8 @@ class WintermuteCore:
             resolved_web_mode == "auto" and should_use_web(user_query)
         )
         if do_web and user_query:
+            if on_status is not None:
+                on_status("Web-Suche läuft...")
             web_results = await search_web(
                 user_query, config=self.settings.yaml_config.web
             )
@@ -321,23 +326,55 @@ class WintermuteCore:
         enable_tools: bool | None = None,
         shell_confirm_cb: ShellConfirmFn | None = None,
         on_tool_event: Callable[[ToolEvent], None] | None = None,
+        on_status: Callable[[str], None] | None = None,
+        on_content_delta: Callable[[str], None] | None = None,
+        on_reasoning_delta: Callable[[str], None] | None = None,
     ) -> AgentTurnResult:
-        """Run an LLM-agnostic OpenAI tool-calling turn with automatic plain-chat fallback."""
+        """Run a streaming, LLM-agnostic OpenAI tool-calling turn with plain-chat fallback."""
         prepared = await self.prepare_turn(
             messages=messages,
             force_mode=force_mode,
             use_rag=use_rag,
             use_web=use_web,
             web_mode=web_mode,
+            on_status=on_status,
         )
         agent_cfg = self.settings.yaml_config.agent
         tools_enabled = (
             agent_cfg.enable_tools if enable_tools is None else enable_tools
         )
-        if not tools_enabled:
-            content, reasoning, stats = await self.llm.chat(
-                messages=prepared.messages, decision=prepared.decision
+
+        async def _stream_plain(msgs: list[dict[str, Any]]) -> tuple[str, str, StreamStats]:
+            c_parts: list[str] = []
+            r_parts: list[str] = []
+            stats_out = StreamStats(
+                ttft_ms=None, total_ms=0.0, completion_tokens=0, tokens_per_second=0.0
             )
+            saw_r = False
+            saw_c = False
+            async for ch in self.llm.stream_chat(messages=msgs, decision=prepared.decision):
+                if ch.reasoning:
+                    if not saw_r and on_status is not None:
+                        on_status("Denkprozess läuft...")
+                        saw_r = True
+                    r_parts.append(ch.reasoning)
+                    if on_reasoning_delta is not None:
+                        on_reasoning_delta(ch.reasoning)
+                if ch.content:
+                    if not saw_c and on_status is not None:
+                        on_status("Antwort wird gestreamt...")
+                        saw_c = True
+                    c_parts.append(ch.content)
+                    if on_content_delta is not None:
+                        on_content_delta(ch.content)
+                if ch.stats is not None:
+                    stats_out = ch.stats
+            return "".join(c_parts), "".join(r_parts), stats_out
+
+        if not tools_enabled:
+            if on_status is not None:
+                on_status("Modell denkt nach...")
+            content, reasoning, stats = await _stream_plain(prepared.messages)
             return AgentTurnResult(
                 prepared=prepared,
                 content=content,
@@ -356,18 +393,41 @@ class WintermuteCore:
         )
 
         for _ in range(max(1, agent_cfg.max_tool_rounds)):
+            if on_status is not None:
+                on_status("Modell denkt nach / prüft Tools...")
+            c_parts: list[str] = []
+            r_parts: list[str] = []
+            assembled_tool_calls: list[dict[str, Any]] = []
+            saw_r = False
+            saw_c = False
             try:
-                msg, last_stats = await self.llm.chat_with_tools(
+                async for ch in self.llm.stream_chat(
                     messages=working_messages,
                     decision=prepared.decision,
                     tools=openai_tools,
-                )
+                ):
+                    if ch.reasoning:
+                        if not saw_r and on_status is not None:
+                            on_status("Denkprozess läuft...")
+                            saw_r = True
+                        r_parts.append(ch.reasoning)
+                        if on_reasoning_delta is not None:
+                            on_reasoning_delta(ch.reasoning)
+                    if ch.content:
+                        if not saw_c and on_status is not None:
+                            on_status("Antwort wird gestreamt...")
+                            saw_c = True
+                        c_parts.append(ch.content)
+                        if on_content_delta is not None:
+                            on_content_delta(ch.content)
+                    if ch.tool_calls:
+                        assembled_tool_calls = ch.tool_calls
+                    if ch.stats is not None:
+                        last_stats = ch.stats
             except LLMServerUnavailableError as exc:
                 err_txt = str(exc)
                 if "HTTP 400" in err_txt or "HTTP 501" in err_txt:
-                    content, reasoning, stats = await self.llm.chat(
-                        messages=prepared.messages, decision=prepared.decision
-                    )
+                    content, reasoning, stats = await _stream_plain(prepared.messages)
                     return AgentTurnResult(
                         prepared=prepared,
                         content=content,
@@ -377,19 +437,24 @@ class WintermuteCore:
                     )
                 raise
 
-            tool_calls = msg.get("tool_calls") or []
-            if not tool_calls:
+            if not assembled_tool_calls:
                 return AgentTurnResult(
                     prepared=prepared,
-                    content=str(msg.get("content") or ""),
-                    reasoning=str(msg.get("reasoning_content") or ""),
+                    content="".join(c_parts),
+                    reasoning="".join(r_parts),
                     stats=last_stats,
                     tool_events=tool_events,
                     web_results=web_results,
                 )
 
-            working_messages.append(msg)
-            for tc in tool_calls:
+            working_messages.append(
+                {
+                    "role": "assistant",
+                    "content": "".join(c_parts) or None,
+                    "tool_calls": assembled_tool_calls,
+                }
+            )
+            for tc in assembled_tool_calls:
                 fn = tc.get("function") or {}
                 fn_name = str(fn.get("name", ""))
                 raw_args = fn.get("arguments") or "{}"
@@ -402,6 +467,8 @@ class WintermuteCore:
                 except json.JSONDecodeError:
                     parsed_args = {}
 
+                if on_status is not None:
+                    on_status(f"Tool wird ausgeführt: {fn_name}...")
                 result_str = await registry.execute(fn_name, parsed_args)
                 if fn_name == "web_search":
                     try:
@@ -437,10 +504,9 @@ class WintermuteCore:
                     }
                 )
 
-        # Final synthesis turn without tools after max_tool_rounds
-        content, reasoning, last_stats = await self.llm.chat(
-            messages=working_messages, decision=prepared.decision
-        )
+        if on_status is not None:
+            on_status("Finale Antwort wird gestreamt...")
+        content, reasoning, last_stats = await _stream_plain(working_messages)
         return AgentTurnResult(
             prepared=prepared,
             content=content,
