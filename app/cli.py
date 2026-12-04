@@ -711,15 +711,25 @@ async def _chat_loop(core: WintermuteCore) -> None:
                         "[red]Usage: /ingest-url [--ext .tar.gz] [--max-files N] <url>[/red]"
                     )
                     continue
-                console.print(f"[cyan]Downloading & ingesting resources from {target_url}...[/cyan]")
                 try:
-                    rep = await core.ingest_web_resources(
-                        url=target_url,
-                        extensions=exts or None,
-                        max_files=max_files,
-                    )
+                    with Live(
+                        Text(f"◈ INGEST :: {target_url}", style="bright_cyan"),
+                        console=console,
+                        refresh_per_second=10,
+                        vertical_overflow="visible",
+                    ) as live:
+                        def _on_prog(msg: str) -> None:
+                            live.update(Text(f"◈ {msg}", style="bright_cyan"))
+
+                        rep = await core.ingest_web_resources(
+                            url=target_url,
+                            extensions=exts or None,
+                            max_files=max_files,
+                            on_progress=_on_prog,
+                        )
+                        live.update(Text("◈ INGEST COMPLETE", style="bright_green"))
                     console.print(
-                        f"[green]Done:[/green] downloaded={rep.downloaded}, extracted={rep.extracted_files}, "
+                        f"[deck.ok]✓ INGESTED ::[/deck.ok] downloaded={rep.downloaded}, extracted={rep.extracted_files}, "
                         f"indexed={rep.indexed}, updated={rep.updated}, skipped={rep.skipped}, "
                         f"chunks={rep.chunks_added} -> {rep.target_dir}"
                     )
@@ -1126,17 +1136,27 @@ def ingest_url_cmd(
 ) -> None:
     """Download linked files/archives from a URL, extract archives safely, and index into RAG."""
     core = WintermuteCore()
-    console.print(f"[cyan]Downloading & ingesting resources from {url}...[/cyan]")
-    rep = asyncio.run(
-        core.ingest_web_resources(
-            url=url,
-            extensions=ext or None,
-            max_files=max_files,
-            use_gpu=gpu_embed,
+    with Live(
+        Text(f"◈ INGEST :: {url}", style="bright_cyan"),
+        console=console,
+        refresh_per_second=10,
+        vertical_overflow="visible",
+    ) as live:
+        def _on_prog(msg: str) -> None:
+            live.update(Text(f"◈ {msg}", style="bright_cyan"))
+
+        rep = asyncio.run(
+            core.ingest_web_resources(
+                url=url,
+                extensions=ext or None,
+                max_files=max_files,
+                use_gpu=gpu_embed,
+                on_progress=_on_prog,
+            )
         )
-    )
+        live.update(Text("◈ INGEST COMPLETE", style="bright_green"))
     console.print(
-        f"[green]Done:[/green] downloaded={rep.downloaded}, extracted={rep.extracted_files}, "
+        f"[deck.ok]✓ INGESTED ::[/deck.ok] downloaded={rep.downloaded}, extracted={rep.extracted_files}, "
         f"indexed={rep.indexed}, updated={rep.updated}, skipped={rep.skipped}, "
         f"chunks={rep.chunks_added} -> {rep.target_dir}"
     )

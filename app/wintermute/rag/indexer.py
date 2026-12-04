@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -222,7 +223,10 @@ class DocumentIndexer:
         self._embedder = embedder
 
     def ingest(
-        self, use_gpu: bool = False, docs_dir: Path | None = None
+        self,
+        use_gpu: bool = False,
+        docs_dir: Path | None = None,
+        on_progress: Callable[[str], None] | None = None,
     ) -> IngestReport:
         """Scan docs_dir, incrementally update sqlite-vec/FTS5, and prune deleted files."""
         start_t = time.perf_counter()
@@ -286,7 +290,10 @@ class DocumentIndexer:
                     if llama_was_running:
                         _run_start_script(self._settings.start_script_path, "stop")
 
-                for file_path, sha, existing_doc_id in to_process:
+                total_docs = len(to_process)
+                for idx_doc, (file_path, sha, existing_doc_id) in enumerate(to_process, start=1):
+                    if on_progress is not None:
+                        on_progress(f"INDEXING [{idx_doc}/{total_docs}] :: {file_path.name}")
                     try:
                         parsed = parse_document(file_path)
                         chunks = chunk_text(

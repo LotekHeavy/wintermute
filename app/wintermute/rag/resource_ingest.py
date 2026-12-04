@@ -7,6 +7,7 @@ import hashlib
 import re
 import tarfile
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote, urldefrag, urljoin, urlparse
@@ -235,6 +236,7 @@ class WebResourceIngestor:
         extensions: list[str] | None = None,
         max_files: int | None = None,
         use_gpu: bool = False,
+        on_progress: Callable[[str], None] | None = None,
     ) -> ResourceIngestReport:
         """Download documents/archives from URL (or linked files), extract archives, and index."""
         safe_url = _validate_http_url(url)
@@ -258,6 +260,8 @@ class WebResourceIngestor:
         async with httpx.AsyncClient(
             timeout=timeout, headers=headers, follow_redirects=True
         ) as client:
+            if on_progress is not None:
+                on_progress(f"SCANNING :: {safe_url}")
             direct_sfx = _match_suffix(safe_url, _ALL_SUPPORTED_EXTS)
             if direct_sfx:
                 target_urls = [safe_url]
@@ -276,6 +280,8 @@ class WebResourceIngestor:
                     )
                     if not target_urls:
                         # Fallback to standard single-page web ingest when no files are linked
+                        if on_progress is not None:
+                            on_progress(f"INGESTING PAGE :: {safe_url}")
                         web_res = await self._web_ingestor.store_url(safe_url)
                         report.downloaded = 1
                         report.indexed = 0 if web_res.deduplicated else 1
@@ -284,8 +290,16 @@ class WebResourceIngestor:
                         report.target_dir = web_res.archive_path
                         return report
 
-            for file_url in target_urls[:limit_files]:
+            selected_urls = target_urls[:limit_files]
+            total_files = len(selected_urls)
+            if on_progress is not None:
+                on_progress(f"FOUND :: {total_files} file(s)")
+
+            for idx, file_url in enumerate(selected_urls, start=1):
                 try:
+                    file_name = unquote(Path(urlparse(file_url).path).name) or file_url
+                    if on_progress is not None:
+                        on_progress(f"DOWNLOAD [{idx}/{total_files}] :: {file_name}")
                     is_archive = bool(_match_suffix(file_url, ARCHIVE_EXTS))
                     dl_dir = archives_dir if is_archive else imports_dir
                     saved_path = await self._download_file(
@@ -294,6 +308,8 @@ class WebResourceIngestor:
                     report.downloaded += 1
 
                     if is_archive:
+                        if on_progress is not None:
+                            on_progress(f"EXTRACT [{idx}/{total_files}] :: {saved_path.name}")
                         sub_dir = resolve_safe_path(
                             imports_dir,
                             _SLUG_RE.sub("_", saved_path.stem)[:48].strip("_") or "extracted",
@@ -320,7 +336,7 @@ class WebResourceIngestor:
 
         if imports_dir.exists():
             idx_report = await asyncio.to_thread(
-                self._indexer.ingest, use_gpu, imports_dir
+                self._indexer.ingest, use_gpu, imports_dir, on_progress
             )
             report.indexed = idx_report.indexed
             report.updated = idx_report.updated

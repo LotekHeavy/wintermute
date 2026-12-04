@@ -301,10 +301,15 @@ class WintermuteCore:
         extensions: list[str] | None = None,
         max_files: int | None = None,
         use_gpu: bool = False,
+        on_progress: Callable[[str], None] | None = None,
     ) -> ResourceIngestReport:
         """Download files/archives from URL, extract archives safely, and index into RAG."""
         return await self.resource_ingestor.ingest_url(
-            url=url, extensions=extensions, max_files=max_files, use_gpu=use_gpu
+            url=url,
+            extensions=extensions,
+            max_files=max_files,
+            use_gpu=use_gpu,
+            on_progress=on_progress,
         )
 
     async def generate_chat_title(self, messages: list[dict[str, Any]]) -> str:
