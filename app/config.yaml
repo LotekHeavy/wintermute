@@ -59,6 +59,23 @@ rag:
     - .xml
     - .md
     - .txt
+    - .py
+    - .sh
+    - .ps1
+    - .php
+    - .js
+    - .ts
+    - .css
+    - .sql
+    - .yaml
+    - .yml
+    - .json
+    - .gd
+    - .c
+    - .h
+    - .cpp
+    - .rs
+    - .go
 
 web:
   timeout_seconds: 15.0

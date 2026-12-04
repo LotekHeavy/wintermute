@@ -21,9 +21,29 @@ from wintermute.rag.web_ingest import WebIngestor
 from wintermute.tools.web_search import _validate_http_url
 
 ARCHIVE_EXTS = (".tar.gz", ".tgz", ".zip", ".tar")
-DOC_EXTS = (".pdf", ".docx", ".html", ".htm", ".xml", ".md", ".txt")
+DOC_EXTS = (
+    ".pdf", ".docx", ".html", ".htm", ".xml", ".md", ".txt",
+    ".py", ".sh", ".ps1", ".php", ".js", ".ts", ".css", ".sql",
+    ".yaml", ".yml", ".json", ".gd", ".c", ".h", ".cpp", ".rs", ".go",
+)
 _ALL_SUPPORTED_EXTS = ARCHIVE_EXTS + DOC_EXTS
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+_GITHUB_REPO_RE = re.compile(r"^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+
+
+def resolve_github_repo_zip(url: str) -> tuple[str, str] | None:
+    """If URL points to a GitHub repository root, return (zipball_url, local_filename)."""
+    parsed = urlparse(url.strip())
+    if parsed.netloc.lower() not in ("github.com", "www.github.com"):
+        return None
+    m = _GITHUB_REPO_RE.match(parsed.path)
+    if not m:
+        return None
+    owner, repo = m.group(1), m.group(2)
+    return (
+        f"https://api.github.com/repos/{owner}/{repo}/zipball",
+        f"{owner}_{repo}.zip",
+    )
 
 
 @dataclass(slots=True)
@@ -207,8 +227,9 @@ class WebResourceIngestor:
         file_url: str,
         dest_dir: Path,
         max_bytes: int,
+        filename_override: str | None = None,
     ) -> Path:
-        raw_name = unquote(Path(urlparse(file_url).path).name) or "download.bin"
+        raw_name = filename_override or unquote(Path(urlparse(file_url).path).name) or "download.bin"
         safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", raw_name)
         target = resolve_safe_path(dest_dir, safe_name)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -262,6 +283,44 @@ class WebResourceIngestor:
         ) as client:
             if on_progress is not None:
                 on_progress(f"SCANNING :: {safe_url}")
+
+            gh_zip = resolve_github_repo_zip(safe_url)
+            if gh_zip is not None:
+                zip_url, zip_name = gh_zip
+                if on_progress is not None:
+                    on_progress(f"DOWNLOAD [1/1] :: {zip_name}")
+                saved_path = await self._download_file(
+                    client,
+                    zip_url,
+                    archives_dir,
+                    max_bytes=max_file_bytes,
+                    filename_override=zip_name,
+                )
+                report.downloaded = 1
+                if on_progress is not None:
+                    on_progress(f"EXTRACT [1/1] :: {saved_path.name}")
+                sub_dir = resolve_safe_path(
+                    imports_dir,
+                    _SLUG_RE.sub("_", saved_path.stem)[:48].strip("_") or "repo",
+                )
+                report.extracted_files = await asyncio.to_thread(
+                    _safe_extract_zip,
+                    saved_path,
+                    sub_dir,
+                    allowed_doc_exts,
+                    max_extract_bytes,
+                )
+                if imports_dir.exists():
+                    idx_report = await asyncio.to_thread(
+                        self._indexer.ingest, use_gpu, imports_dir, on_progress
+                    )
+                    report.indexed = idx_report.indexed
+                    report.updated = idx_report.updated
+                    report.skipped = idx_report.skipped
+                    report.chunks_added = idx_report.chunks_added
+                    report.errors.extend(idx_report.errors)
+                return report
+
             direct_sfx = _match_suffix(safe_url, _ALL_SUPPORTED_EXTS)
             if direct_sfx:
                 target_urls = [safe_url]

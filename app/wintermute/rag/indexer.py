@@ -137,6 +137,12 @@ def parse_text(file_path: Path) -> ParsedDocument:
     return ParsedDocument(title=title, text=raw)
 
 
+_TEXT_CODE_EXTS = {
+    ".md", ".txt", ".py", ".sh", ".ps1", ".php", ".js", ".ts", ".css",
+    ".sql", ".yaml", ".yml", ".json", ".gd", ".c", ".h", ".cpp", ".rs", ".go",
+}
+
+
 def parse_document(file_path: Path) -> ParsedDocument:
     """Dispatch document parsing based on file extension."""
     ext = file_path.suffix.lower()
@@ -148,7 +154,7 @@ def parse_document(file_path: Path) -> ParsedDocument:
         return parse_html(file_path)
     if ext == ".xml":
         return parse_xml(file_path)
-    if ext in (".md", ".txt"):
+    if ext in _TEXT_CODE_EXTS:
         return parse_text(file_path)
     raise ValueError(f"Unsupported file extension: {ext}")
 

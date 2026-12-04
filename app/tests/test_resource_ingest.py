@@ -18,6 +18,7 @@ from wintermute.rag.resource_ingest import (
     _safe_extract_tar,
     _safe_extract_zip,
     extract_downloadable_links,
+    resolve_github_repo_zip,
 )
 from wintermute.rag.retriever import HybridRetriever
 from wintermute.rag.web_ingest import WebIngestor
@@ -149,3 +150,65 @@ async def test_web_resource_ingestor_downloads_extracts_and_indexes(
     hits = retriever.search("Wintermute archive ingestion", top_k=3)
     assert len(hits) >= 1
     assert any("end-to-end" in h.content for h in hits)
+
+
+def test_resolve_github_repo_zip() -> None:
+    res = resolve_github_repo_zip(
+        "https://github.com/PacktPublishing/Offensive-Security-Using-Python"
+    )
+    assert res == (
+        "https://api.github.com/repos/PacktPublishing/Offensive-Security-Using-Python/zipball",
+        "PacktPublishing_Offensive-Security-Using-Python.zip",
+    )
+    assert resolve_github_repo_zip("https://github.com/owner/repo/issues") is None
+    assert resolve_github_repo_zip("https://example.com/a/b") is None
+
+
+@pytest.mark.asyncio
+async def test_github_repo_zip_ingestion_indexes_python_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = Settings(
+        wintermute_root=tmp_path,
+        wintermute_config_path=tmp_path / "app" / "config.yaml",
+        yaml_config=YAMLConfig(),
+    )
+    ensure_directories(settings)
+    embedder = _FakeEmbedder()
+    indexer = DocumentIndexer(settings, embedder)  # type: ignore[arg-type]
+    web_ingestor = WebIngestor(settings, embedder)  # type: ignore[arg-type]
+    ingestor = WebResourceIngestor(settings, indexer, web_ingestor)
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "PacktPublishing-Offensive-Security-abc/ch01/scanner.py",
+            '"""Simple port scanner in Python."""\ndef scan_port():\n    return True\n',
+        )
+    zip_bytes = buf.getvalue()
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if "api.github.com/repos/PacktPublishing/Offensive-Security-Using-Python/zipball" in str(request.url):
+            return httpx.Response(200, content=zip_bytes)
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(_handler)
+    orig_async_client = httpx.AsyncClient
+
+    def _mock_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return orig_async_client(*args, **kwargs)
+
+    monkeypatch.setattr("wintermute.rag.resource_ingest.httpx.AsyncClient", _mock_client)
+
+    report = await ingestor.ingest_url(
+        "https://github.com/PacktPublishing/Offensive-Security-Using-Python"
+    )
+    assert report.downloaded == 1
+    assert report.extracted_files == 1
+    assert report.indexed == 1
+    assert report.chunks_added >= 1
+
+    retriever = HybridRetriever(settings, embedder)  # type: ignore[arg-type]
+    hits = retriever.search("scan_port", top_k=3)
+    assert any("scan_port" in h.content for h in hits)

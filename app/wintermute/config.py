@@ -82,7 +82,11 @@ class RAGConfig(BaseModel):
     rerank_model: str = "BAAI/bge-reranker-v2-m3-int8"
     rerank_min_score: float = 0.15
     allowed_extensions: list[str] = Field(
-        default_factory=lambda: [".pdf", ".docx", ".html", ".htm", ".xml", ".md", ".txt"]
+        default_factory=lambda: [
+            ".pdf", ".docx", ".html", ".htm", ".xml", ".md", ".txt",
+            ".py", ".sh", ".ps1", ".php", ".js", ".ts", ".css", ".sql",
+            ".yaml", ".yml", ".json", ".gd", ".c", ".h", ".cpp", ".rs", ".go",
+        ]
     )
 
 
