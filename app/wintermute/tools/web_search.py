@@ -174,9 +174,17 @@ def extract_internal_links(
 async def fetch_url_text(
     url: str, config: WebConfig | None = None
 ) -> FetchedPage:
-    """Fetch a public HTTP/HTTPS URL and extract clean text."""
+    """Fetch a public HTTP/HTTPS URL and extract clean text (supports YouTube transcripts)."""
     cfg = config or WebConfig()
     safe_url = _validate_http_url(url)
+
+    from wintermute.tools.youtube import fetch_youtube_content, is_youtube_url
+
+    if is_youtube_url(safe_url):
+        return await fetch_youtube_content(
+            safe_url, timeout=cfg.timeout_seconds, max_chars=cfg.max_page_chars
+        )
+
     headers = {"User-Agent": cfg.user_agent}
     async with httpx.AsyncClient(
         timeout=cfg.timeout_seconds, headers=headers, follow_redirects=True

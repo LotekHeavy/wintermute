@@ -261,7 +261,10 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "fetch_webpage",
-                    "description": "Fetch and extract clean text from a public http/https URL.",
+                    "description": (
+                        "Fetch and extract clean text from a public http/https URL; "
+                        "also extracts YouTube video metadata and transcripts."
+                    ),
                     "parameters": {
                         "type": "object",
                         "properties": {

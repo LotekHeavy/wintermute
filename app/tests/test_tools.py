@@ -16,6 +16,11 @@ from wintermute.tools.local_tools import (
     read_local_file,
 )
 from wintermute.tools.web_search import FetchedPage, _validate_http_url
+from wintermute.tools.youtube import (
+    extract_youtube_video_id,
+    fetch_youtube_content,
+    is_youtube_url,
+)
 
 
 def test_python_calc_safe_and_blocks_unsafe() -> None:
@@ -150,3 +155,43 @@ async def test_store_web_use_browser_calls_playwright_fetcher(
     assert res.title == "MyMilkyWay SPA"
     assert res.chunks_added >= 1
     assert Path(res.archive_path).is_file()
+
+
+def test_youtube_url_and_video_id_extraction() -> None:
+    playlist_url = "https://www.youtube.com/watch?v=-z0TfOjTAeU&list=RDkMwst12OSfA&index=14"
+    assert is_youtube_url(playlist_url) is True
+    assert extract_youtube_video_id(playlist_url) == "-z0TfOjTAeU"
+    assert extract_youtube_video_id("https://youtu.be/-z0TfOjTAeU") == "-z0TfOjTAeU"
+    assert extract_youtube_video_id("https://www.youtube.com/shorts/abc12345678") == "abc12345678"
+    assert is_youtube_url("https://example.com/watch?v=123") is False
+    assert extract_youtube_video_id("https://example.com/watch?v=123") is None
+
+
+@pytest.mark.asyncio
+async def test_fetch_youtube_content_with_transcript_and_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _fake_oembed(canonical_url: str, timeout: float):
+        return ("Test Video Title", "Test Channel")
+
+    monkeypatch.setattr("wintermute.tools.youtube._fetch_oembed_metadata", _fake_oembed)
+    monkeypatch.setattr(
+        "wintermute.tools.youtube._fetch_transcript_sync",
+        lambda vid, langs: [{"start": 65.0, "text": "Hallo Wintermute"}],
+    )
+
+    page = await fetch_youtube_content(
+        "https://www.youtube.com/watch?v=-z0TfOjTAeU&list=RDkMwst12OSfA&index=14"
+    )
+    assert page.title == "Test Video Title"
+    assert page.url == "https://www.youtube.com/watch?v=-z0TfOjTAeU"
+    assert "Channel: Test Channel" in page.text
+    assert "[01:05] Hallo Wintermute" in page.text
+
+    # No-transcript fallback
+    monkeypatch.setattr(
+        "wintermute.tools.youtube._fetch_transcript_sync",
+        lambda vid, langs: [],
+    )
+    page_empty = await fetch_youtube_content("https://youtu.be/-z0TfOjTAeU")
+    assert "[No transcript/captions available for this video]" in page_empty.text
