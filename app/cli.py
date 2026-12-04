@@ -21,9 +21,9 @@ from rich.table import Table
 from rich.text import Text
 
 from wintermute.client import LLMServerUnavailableError, StreamStats
-from wintermute.config import resolve_safe_path
 from wintermute.core import PreparedTurn, ToolEvent, WintermuteCore
 from wintermute.router import ForceMode, WebMode
+from wintermute.sessions import SessionSummary, format_display_datetime
 from wintermute.tools.web_search import WebSearchResult
 
 app = typer.Typer(
@@ -114,10 +114,14 @@ def _print_help() -> None:
     table.add_row("/stats", "Show context token estimate and RTX 5070 VRAM usage")
     table.add_row("/mcp", "List available tools from external MCP servers")
     table.add_row("/mcp-call <srv> <tool> [json]", "Call an external MCP tool and add result to context")
-    table.add_row("/clear", "Clear conversation history")
-    table.add_row("/save [path]", "Export chat history to D:\\Wintermute\\data")
+    table.add_row("/new", "Auto-save current chat and start a fresh conversation")
+    table.add_row("/chats", "List saved chats with date/time, title, and message count")
+    table.add_row("/load <nr | id>", "Auto-save current chat and load a saved chat")
+    table.add_row("/save [title]", "Save current chat now (optional custom title)")
+    table.add_row("/delete <nr... | all>", "Delete one or more saved chats")
+    table.add_row("/clear", "Clear current conversation without saving")
     table.add_row("/help", "Show this command reference")
-    table.add_row("/exit", "Exit chat")
+    table.add_row("/exit", "Auto-save current chat and exit")
     console.print(table)
 
 
@@ -198,8 +202,36 @@ async def _chat_loop(core: WintermuteCore) -> None:
     last_web_results: list[WebSearchResult] = []
     last_reply = ""
     pending_files: list[str] = []
+    current_session_id: str | None = None
+    current_session_title: str | None = None
+    last_listed_sessions: list[SessionSummary] = []
 
     session = _create_prompt_session(core.settings.logs_dir / "cli_history.txt")
+
+    async def _autosave_current(custom_title: str | None = None) -> None:
+        nonlocal current_session_id, current_session_title
+        if not history:
+            return
+        saved = await core.save_chat_session(
+            messages=history,
+            session_id=current_session_id,
+            title=custom_title,
+        )
+        current_session_id = saved.id
+        current_session_title = saved.title
+        console.print(
+            f"[green]Saved chat:[/green] '{saved.title}' "
+            f"({format_display_datetime(saved.updated_at)}, id={saved.id})"
+        )
+
+    def _resolve_session_id(token: str) -> str | None:
+        sessions = last_listed_sessions or core.sessions.list_sessions()
+        if token.isdigit():
+            idx = int(token) - 1
+            if 0 <= idx < len(sessions):
+                return sessions[idx].id
+            return None
+        return token
 
     def _confirm_shell(cmd: str) -> bool:
         ans = console.input(
@@ -227,6 +259,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
             else:
                 prompt = console.input("\n[bold cyan]You>[/bold cyan] ").strip()
         except (EOFError, KeyboardInterrupt):
+            await _autosave_current()
             console.print("\n[dim]Bye.[/dim]")
             break
 
@@ -239,6 +272,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
             arg = parts[1].strip() if len(parts) > 1 else ""
 
             if cmd in ("/exit", "/quit"):
+                await _autosave_current()
                 break
             if cmd == "/help":
                 _print_help()
@@ -331,11 +365,112 @@ async def _chat_loop(core: WintermuteCore) -> None:
                 )
                 continue
             if cmd == "/save":
-                target = arg or f"chat_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-                out_path = resolve_safe_path(core.settings.data_dir, target)
-                out_path.parent.mkdir(parents=True, exist_ok=True)
-                out_path.write_text(json.dumps(history, indent=2), encoding="utf-8")
-                console.print(f"[green]Saved chat to {out_path}[/green]")
+                if not history:
+                    console.print("[yellow]Current chat is empty, nothing to save.[/yellow]")
+                    continue
+                await _autosave_current(custom_title=arg or None)
+                continue
+            if cmd == "/new":
+                await _autosave_current()
+                history.clear()
+                pending_files.clear()
+                last_reply = ""
+                current_session_id = None
+                current_session_title = None
+                console.print("[cyan]Started a new chat session.[/cyan]")
+                continue
+            if cmd in ("/chats", "/list"):
+                last_listed_sessions = core.sessions.list_sessions()
+                if not last_listed_sessions:
+                    console.print("[yellow]No saved chats found.[/yellow]")
+                    continue
+                table = Table(title="Saved Chats")
+                table.add_column("#", style="cyan", width=3)
+                table.add_column("Datum & Uhrzeit", style="green", width=16)
+                table.add_column("Titel")
+                table.add_column("Msgs", justify="right", width=5)
+                table.add_column("ID", style="dim")
+                for idx, s in enumerate(last_listed_sessions, start=1):
+                    marker = " *" if s.id == current_session_id else ""
+                    table.add_row(
+                        str(idx),
+                        format_display_datetime(s.updated_at or s.created_at),
+                        f"{s.title}{marker}",
+                        str(s.message_count),
+                        s.id,
+                    )
+                console.print(table)
+                continue
+            if cmd == "/load":
+                if not arg:
+                    console.print("[red]Usage: /load <nr | id>[/red]")
+                    continue
+                sid = _resolve_session_id(arg.split()[0])
+                if not sid:
+                    console.print(f"[red]Invalid chat index or ID: {arg}[/red]")
+                    continue
+                if history and sid != current_session_id:
+                    await _autosave_current()
+                try:
+                    loaded = core.sessions.load_session(sid)
+                except (FileNotFoundError, ValueError) as exc:
+                    console.print(f"[red]{exc}[/red]")
+                    continue
+                history.clear()
+                history.extend(loaded.messages)
+                pending_files.clear()
+                current_session_id = loaded.id
+                current_session_title = loaded.title
+                last_reply = next(
+                    (
+                        str(m.get("content", ""))
+                        for m in reversed(history)
+                        if m.get("role") == "assistant"
+                    ),
+                    "",
+                )
+                console.print(
+                    f"[green]Loaded chat:[/green] '{loaded.title}' "
+                    f"({format_display_datetime(loaded.updated_at)}, {len(history)} msgs)"
+                )
+                for msg in history[-4:]:
+                    role = msg.get("role", "")
+                    preview = str(msg.get("content", "")).replace("\n", " ")[:120]
+                    console.print(f"[dim]  [{role}] {preview}[/dim]")
+                continue
+            if cmd == "/delete":
+                if not arg:
+                    console.print("[red]Usage: /delete <nr | id ... | all>[/red]")
+                    continue
+                sessions = last_listed_sessions or core.sessions.list_sessions()
+                if not sessions:
+                    console.print("[yellow]No saved chats to delete.[/yellow]")
+                    continue
+                if arg.lower() == "all":
+                    target_ids = [s.id for s in sessions]
+                else:
+                    target_ids = []
+                    for tok in arg.split():
+                        sid = _resolve_session_id(tok)
+                        if sid and sid not in target_ids:
+                            target_ids.append(sid)
+                        elif not sid:
+                            console.print(f"[yellow]Ignored invalid index: {tok}[/yellow]")
+                if not target_ids:
+                    continue
+                if len(target_ids) > 1 or arg.lower() == "all":
+                    confirm = console.input(
+                        f"[yellow]Delete {len(target_ids)} saved chat(s)? [y/N]: [/yellow]"
+                    ).strip().lower()
+                    if confirm not in ("y", "yes", "j", "ja"):
+                        console.print("[dim]Cancelled.[/dim]")
+                        continue
+                deleted = core.sessions.delete_sessions(target_ids)
+                if current_session_id in deleted:
+                    current_session_id = None
+                    current_session_title = None
+                last_listed_sessions = core.sessions.list_sessions()
+                console.print(f"[green]Deleted {len(deleted)} chat(s).[/green]")
                 continue
             if cmd == "/save-rag":
                 if not arg:

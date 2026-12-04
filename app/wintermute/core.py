@@ -19,6 +19,7 @@ from wintermute.rag.retriever import HybridRetriever, RetrievedChunk, format_rag
 from wintermute.rag.web_ingest import WebIngestor, WebIngestResult
 from wintermute.router import ForceMode, HeuristicRouter, RouteDecision, WebMode, should_use_web
 from wintermute.sanitizer import sanitize_messages
+from wintermute.sessions import ChatSession, SessionManager
 from wintermute.tools.local_tools import ShellConfirmFn, ToolRegistry
 from wintermute.tools.web_search import WebSearchResult, search_web
 
@@ -96,6 +97,7 @@ class WintermuteCore:
         self.indexer = DocumentIndexer(self.settings, self.embedder)
         self.web_ingestor = WebIngestor(self.settings, self.embedder)
         self.mcp_manager = ExternalMCPManager(self.settings.yaml_config.mcp_servers)
+        self.sessions = SessionManager(self.settings.chats_dir)
 
     async def prepare_turn(
         self,
@@ -254,6 +256,63 @@ class WintermuteCore:
     ) -> WebIngestResult:
         """Fetch/store a web page into local RAG."""
         return await self.web_ingestor.store_url(url=url, title=title, content=content)
+
+    async def generate_chat_title(self, messages: list[dict[str, Any]]) -> str:
+        """Generate a concise 3-6 word chat title via LLM, with 0-ms fallback."""
+        fallback = SessionManager.generate_fallback_title(messages)
+        snippet_parts: list[str] = []
+        for msg in sanitize_messages(messages)[:4]:
+            role = msg.get("role", "")
+            if role in ("user", "assistant"):
+                text = str(msg.get("content", "")).strip()
+                if text:
+                    snippet_parts.append(f"{role}: {text[:300]}")
+        if not snippet_parts:
+            return fallback
+
+        title_prompt = [
+            {
+                "role": "system",
+                "content": (
+                    "Generate a concise 3 to 6 word title for this conversation in the same language. "
+                    "Output ONLY the plain title, without quotes or punctuation."
+                ),
+            },
+            {"role": "user", "content": "\n".join(snippet_parts)},
+        ]
+        decision = self.router.route("", force_mode="fast")
+        try:
+            raw_title, _, _ = await self.llm.chat(
+                messages=title_prompt, decision=decision, max_tokens=24
+            )
+            cleaned = raw_title.strip().strip('"\'.,:;!?')
+            cleaned = " ".join(cleaned.splitlines()[0].split()) if cleaned else ""
+            if 2 <= len(cleaned) <= 64:
+                return cleaned
+        except Exception:
+            pass
+        return fallback
+
+    async def save_chat_session(
+        self,
+        messages: list[dict[str, Any]],
+        session_id: str | None = None,
+        title: str | None = None,
+    ) -> ChatSession:
+        """Save or update a chat session, auto-generating a title when omitted."""
+        resolved_title = title.strip() if title and title.strip() else None
+        if resolved_title is None:
+            if session_id:
+                try:
+                    existing = self.sessions.load_session(session_id)
+                    resolved_title = existing.title
+                except FileNotFoundError:
+                    resolved_title = await self.generate_chat_title(messages)
+            else:
+                resolved_title = await self.generate_chat_title(messages)
+        return self.sessions.save_session(
+            messages=messages, session_id=session_id, title=resolved_title
+        )
 
     async def health_status(self) -> dict[str, Any]:
         """Return aggregated health status for llama-server, RAG DB, and external MCP."""

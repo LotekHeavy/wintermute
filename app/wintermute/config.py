@@ -177,6 +177,10 @@ class Settings(BaseSettings):
         return self.data_dir / "web"
 
     @property
+    def chats_dir(self) -> Path:
+        return self.data_dir / "chats"
+
+    @property
     def logs_dir(self) -> Path:
         return self.wintermute_root / "logs"
 
@@ -217,6 +221,7 @@ def ensure_directories(settings: Settings) -> None:
         settings.rag_cache_dir,
         settings.data_dir,
         settings.web_archive_dir,
+        settings.chats_dir,
         settings.logs_dir,
     ):
         directory.mkdir(parents=True, exist_ok=True)
