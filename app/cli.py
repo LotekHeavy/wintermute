@@ -33,10 +33,12 @@ from wintermute.tools.local_tools import get_system_metrics
 from wintermute.tools.web_search import WebSearchResult
 from wintermute.ui_theme import (
     build_deck_banner,
+    build_slash_completer,
     create_console,
     format_prompt_plain,
     format_prompt_tokens,
     format_telemetry,
+    get_prompt_style,
 )
 
 app = typer.Typer(
@@ -106,17 +108,14 @@ def _create_prompt_session(history_path: Path):
     try:
         from prompt_toolkit import PromptSession
         from prompt_toolkit.history import FileHistory
-        from prompt_toolkit.styles import Style
 
         history_path.parent.mkdir(parents=True, exist_ok=True)
-        pt_style = Style.from_dict(
-            {
-                "deck": "ansibrightcyan bold",
-                "sess": "ansigreen",
-                "arrow": "ansibrightcyan",
-            }
+        return PromptSession(
+            history=FileHistory(str(history_path)),
+            style=get_prompt_style(),
+            completer=build_slash_completer(),
+            complete_while_typing=True,
         )
-        return PromptSession(history=FileHistory(str(history_path)), style=pt_style)
     except Exception:
         return None
 

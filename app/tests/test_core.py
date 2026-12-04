@@ -79,3 +79,21 @@ async def test_prepare_turn_web_mode_auto_skips_local_question(
     )
     assert called is False
     assert prepared.web_results == []
+
+
+def test_slash_completer_commands_and_suboptions() -> None:
+    from prompt_toolkit.completion import CompleteEvent
+    from prompt_toolkit.document import Document
+
+    from wintermute.ui_theme import build_slash_completer
+
+    completer = build_slash_completer()
+    ev = CompleteEvent()
+
+    rag_cmds = [c.text for c in completer.get_completions(Document("/rag"), ev)]
+    assert "/rag" in rag_cmds
+    assert "/rag-list" in rag_cmds
+    assert "/rag-delete" in rag_cmds
+
+    web_opts = [c.text for c in completer.get_completions(Document("/web "), ev)]
+    assert web_opts == ["auto", "on", "off"]
