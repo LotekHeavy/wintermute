@@ -5,9 +5,14 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+import pytest
+
 from wintermute.config import Settings, YAMLConfig, ensure_directories
+from wintermute.rag.db import delete_documents_by_ids, list_documents
 from wintermute.rag.indexer import DocumentIndexer, chunk_text
 from wintermute.rag.retriever import HybridRetriever
+from wintermute.rag.web_ingest import WebIngestor
+from wintermute.tools.web_search import FetchedPage, extract_internal_links
 
 
 class _FakeEmbedder:
@@ -85,3 +90,81 @@ def test_incremental_ingest_and_hybrid_search(tmp_path: Path) -> None:
     xml_file.unlink()
     report3 = indexer.ingest(use_gpu=False)
     assert report3.deleted == 1
+
+    # List & delete by ID
+    docs = list_documents(settings.rag_db_path)
+    assert len(docs) == 3
+    first_id = int(docs[0]["id"])
+    assert delete_documents_by_ids(settings.rag_db_path, [first_id]) == [first_id]
+    assert len(list_documents(settings.rag_db_path)) == 2
+
+    # Score threshold filters out weak hits when raised high
+    settings.yaml_config.rag.min_rrf_score = 0.99
+    assert retriever.search("Gewährleistungsfrist", top_k=3) == []
+
+
+def test_extract_internal_links_same_host_only() -> None:
+    html = """
+    <html><body>
+      <a href="/docs/a">A</a>
+      <a href="https://example.com/docs/b#sec">B</a>
+      <a href="https://other.org/ext">Ext</a>
+      <a href="/img/pic.png">Pic</a>
+    </body></html>
+    """
+    links = extract_internal_links(html, "https://example.com/", max_links=10)
+    assert links == ["https://example.com/docs/a", "https://example.com/docs/b"]
+
+
+@pytest.mark.asyncio
+async def test_web_crawl_depth1_and_manual_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = Settings(
+        wintermute_root=tmp_path,
+        wintermute_config_path=tmp_path / "app" / "config.yaml",
+        yaml_config=YAMLConfig(),
+    )
+    ensure_directories(settings)
+    embedder = _FakeEmbedder()
+    ingestor = WebIngestor(settings, embedder)  # type: ignore[arg-type]
+
+    pages = {
+        "https://docs.local/": FetchedPage(
+            url="https://docs.local/",
+            title="Docs Home",
+            text="Home overview",
+            raw_html='<a href="/guide">Guide</a>',
+        ),
+        "https://docs.local/guide": FetchedPage(
+            url="https://docs.local/guide",
+            title="Guide",
+            text="Detailed guide content",
+            raw_html="",
+        ),
+    }
+
+    async def _fake_fetch(url: str, **kwargs):
+        return pages[url]
+
+    monkeypatch.setattr("wintermute.rag.web_ingest.fetch_url_text", _fake_fetch)
+
+    results, errors = await ingestor.store_url_crawl("https://docs.local/", depth=1)
+    assert errors == []
+    assert len(results) == 2
+
+    # First refresh sees unchanged SHA-256
+    ref1 = await ingestor.refresh_web_documents()
+    assert ref1["unchanged"] == 2
+    assert ref1["updated"] == 0
+
+    # Change one page -> refresh updates only that page
+    pages["https://docs.local/guide"] = FetchedPage(
+        url="https://docs.local/guide",
+        title="Guide v2",
+        text="Updated guide content v2",
+        raw_html="",
+    )
+    ref2 = await ingestor.refresh_web_documents()
+    assert ref2["updated"] == 1
+    assert ref2["unchanged"] == 1

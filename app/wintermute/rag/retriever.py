@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 from dataclasses import dataclass
+from typing import Any
 
 from wintermute.config import Settings
 from wintermute.rag.db import connect_rag_db, init_rag_schema, serialize_float32
@@ -49,11 +51,25 @@ def format_rag_context(chunks: list[RetrievedChunk]) -> str:
 
 
 class HybridRetriever:
-    """Performs Hybrid Search (sqlite-vec + FTS5) with Reciprocal Rank Fusion."""
+    """Performs Hybrid Search (sqlite-vec + FTS5) with RRF threshold and optional CPU reranker."""
 
     def __init__(self, settings: Settings, embedder: EmbeddingEngine) -> None:
         self._settings = settings
         self._embedder = embedder
+        self._reranker: Any | None = None
+
+    def _get_reranker(self) -> Any:
+        if self._reranker is None:
+            os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+            from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+            self._settings.rag_cache_dir.mkdir(parents=True, exist_ok=True)
+            self._reranker = TextCrossEncoder(
+                model_name=self._settings.yaml_config.rag.rerank_model,
+                cache_dir=str(self._settings.rag_cache_dir),
+                providers=["CPUExecutionProvider"],
+            )
+        return self._reranker
 
     def search(self, query: str, top_k: int | None = None) -> list[RetrievedChunk]:
         """Return Top-K chunks ranked by Reciprocal Rank Fusion."""
@@ -120,8 +136,16 @@ class HybridRetriever:
                     score += rag_cfg.fts_weight / (rrf_k + fts_ranks[cid])
                 rrf_scores[cid] = score
 
-            top_ids = sorted(all_ids, key=lambda cid: rrf_scores[cid], reverse=True)[:k]
-            placeholders = ",".join("?" for _ in top_ids)
+            top_ids = sorted(all_ids, key=lambda cid: rrf_scores[cid], reverse=True)
+            filtered_ids = [
+                cid for cid in top_ids if rrf_scores[cid] >= rag_cfg.min_rrf_score
+            ]
+            candidate_limit = max(k * 3, 15) if rag_cfg.rerank_enabled else k
+            selected_ids = filtered_ids[:candidate_limit]
+            if not selected_ids:
+                return []
+
+            placeholders = ",".join("?" for _ in selected_ids)
             rows = conn.execute(
                 f"""
                 SELECT
@@ -136,12 +160,12 @@ class HybridRetriever:
                 JOIN documents d ON d.id = c.document_id
                 WHERE c.id IN ({placeholders})
                 """,
-                tuple(top_ids),
+                tuple(selected_ids),
             ).fetchall()
 
             row_map = {int(r["chunk_id"]): r for r in rows}
             results: list[RetrievedChunk] = []
-            for cid in top_ids:
+            for cid in selected_ids:
                 r = row_map.get(cid)
                 if r is None:
                     continue
@@ -157,6 +181,31 @@ class HybridRetriever:
                         url=str(r["url"]),
                     )
                 )
-            return results
+
+            if rag_cfg.rerank_enabled and results:
+                reranker = self._get_reranker()
+                rerank_scores = list(
+                    reranker.rerank(query, [ch.content for ch in results])
+                )
+                reranked: list[RetrievedChunk] = []
+                for ch, r_score in zip(results, rerank_scores):
+                    score_val = float(r_score)
+                    if score_val >= rag_cfg.rerank_min_score:
+                        reranked.append(
+                            RetrievedChunk(
+                                chunk_id=ch.chunk_id,
+                                content=ch.content,
+                                score=score_val,
+                                source_path=ch.source_path,
+                                source_type=ch.source_type,
+                                title=ch.title,
+                                section=ch.section,
+                                url=ch.url,
+                            )
+                        )
+                reranked.sort(key=lambda item: item.score, reverse=True)
+                return reranked[:k]
+
+            return results[:k]
         finally:
             conn.close()

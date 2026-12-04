@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import urldefrag, urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -28,6 +28,7 @@ class FetchedPage:
     url: str
     title: str
     text: str
+    raw_html: str = ""
 
 
 def _validate_http_url(url: str) -> str:
@@ -116,6 +117,60 @@ def clean_html_to_text(html: str, max_chars: int = 25000) -> tuple[str, str]:
     return title, cleaned
 
 
+_SKIP_EXTS = (
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".svg",
+    ".ico",
+    ".css",
+    ".js",
+    ".zip",
+    ".tar",
+    ".gz",
+    ".mp4",
+    ".mp3",
+    ".woff",
+    ".woff2",
+)
+
+
+def extract_internal_links(
+    html: str, base_url: str, max_links: int = 20
+) -> list[str]:
+    """Extract unique same-host HTTP/HTTPS links from HTML (ignores robots.txt)."""
+    if not html:
+        return []
+    base_clean, _ = urldefrag(base_url)
+    base_host = urlparse(base_clean).netloc.lower()
+    soup = BeautifulSoup(html, "lxml")
+    seen: set[str] = {base_clean.rstrip("/")}
+    links: list[str] = []
+
+    for anchor in soup.find_all("a", href=True):
+        href = str(anchor["href"]).strip()
+        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+            continue
+        resolved, _ = urldefrag(urljoin(base_clean, href))
+        parsed = urlparse(resolved)
+        if parsed.scheme not in ("http", "https"):
+            continue
+        if parsed.netloc.lower() != base_host:
+            continue
+        if parsed.path.lower().endswith(_SKIP_EXTS):
+            continue
+        norm = resolved.rstrip("/")
+        if norm in seen:
+            continue
+        seen.add(norm)
+        links.append(resolved)
+        if len(links) >= max_links:
+            break
+    return links
+
+
 async def fetch_url_text(
     url: str, config: WebConfig | None = None
 ) -> FetchedPage:
@@ -129,9 +184,11 @@ async def fetch_url_text(
         resp = await client.get(safe_url)
         resp.raise_for_status()
         content_type = resp.headers.get("content-type", "").lower()
+        raw_html = ""
         if "html" in content_type or "<html" in resp.text[:500].lower():
+            raw_html = resp.text
             title, text = clean_html_to_text(resp.text, max_chars=cfg.max_page_chars)
         else:
             title = safe_url.rsplit("/", 1)[-1] or safe_url
             text = resp.text[: cfg.max_page_chars]
-    return FetchedPage(url=str(resp.url), title=title, text=text)
+    return FetchedPage(url=str(resp.url), title=title, text=text, raw_html=raw_html)

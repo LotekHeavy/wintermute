@@ -47,6 +47,10 @@ rag:
   rrf_k: 60
   vec_weight: 0.6
   fts_weight: 0.4
+  min_rrf_score: 0.008
+  rerank_enabled: false
+  rerank_model: BAAI/bge-reranker-v2-m3-int8
+  rerank_min_score: 0.15
   allowed_extensions:
     - .pdf
     - .docx

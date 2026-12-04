@@ -77,6 +77,10 @@ class RAGConfig(BaseModel):
     rrf_k: int = 60
     vec_weight: float = 0.6
     fts_weight: float = 0.4
+    min_rrf_score: float = 0.008
+    rerank_enabled: bool = False
+    rerank_model: str = "BAAI/bge-reranker-v2-m3-int8"
+    rerank_min_score: float = 0.15
     allowed_extensions: list[str] = Field(
         default_factory=lambda: [".pdf", ".docx", ".html", ".htm", ".xml", ".md", ".txt"]
     )

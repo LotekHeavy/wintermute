@@ -12,7 +12,7 @@ from typing import Any
 from wintermute.client import ChatChunk, StreamStats, WintermuteLLMClient
 from wintermute.config import Settings, get_settings
 from wintermute.mcp_ext_client import ExternalMCPManager
-from wintermute.rag.db import get_db_stats
+from wintermute.rag.db import delete_documents_by_ids, get_db_stats, list_documents
 from wintermute.rag.embeddings import EmbeddingEngine
 from wintermute.rag.indexer import DocumentIndexer, IngestReport
 from wintermute.rag.retriever import HybridRetriever, RetrievedChunk, format_rag_context
@@ -261,6 +261,34 @@ class WintermuteCore:
         """Fetch/store a web page into local RAG."""
         return await self.web_ingestor.store_url(
             url=url, title=title, content=content, use_browser=use_browser
+        )
+
+    async def store_web_crawl(
+        self,
+        url: str,
+        depth: int = 0,
+        max_pages: int = 15,
+        use_browser: bool = False,
+    ) -> tuple[list[WebIngestResult], list[str]]:
+        """Fetch/store a URL and optional internal links up to depth 1."""
+        return await self.web_ingestor.store_url_crawl(
+            url=url, depth=depth, max_pages=max_pages, use_browser=use_browser
+        )
+
+    def list_rag_documents(self) -> list[dict[str, Any]]:
+        """List all documents and web pages stored in local RAG."""
+        return list_documents(self.settings.rag_db_path)
+
+    def delete_rag_documents(self, doc_ids: list[int]) -> list[int]:
+        """Delete one or more documents from local RAG by ID."""
+        return delete_documents_by_ids(self.settings.rag_db_path, doc_ids)
+
+    async def refresh_web_rag(
+        self, doc_ids: list[int] | None = None, use_browser: bool = False
+    ) -> dict[str, Any]:
+        """Manually refresh stored web URLs in local RAG."""
+        return await self.web_ingestor.refresh_web_documents(
+            doc_ids=doc_ids, use_browser=use_browser
         )
 
     async def generate_chat_title(self, messages: list[dict[str, Any]]) -> str:

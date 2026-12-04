@@ -127,3 +127,52 @@ def get_db_stats(db_path: Path) -> dict[str, Any]:
         }
     finally:
         conn.close()
+
+
+def list_documents(db_path: Path) -> list[dict[str, Any]]:
+    """List all indexed documents and web pages with their chunk counts."""
+    if not db_path.exists():
+        return []
+    conn = connect_rag_db(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT
+                d.id,
+                d.source_type,
+                d.title,
+                d.source_path,
+                d.url,
+                d.indexed_at,
+                COUNT(c.id) AS chunk_count
+            FROM documents d
+            LEFT JOIN chunks c ON c.document_id = d.id
+            GROUP BY d.id
+            ORDER BY d.id DESC
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        conn.close()
+
+
+def delete_documents_by_ids(db_path: Path, doc_ids: list[int]) -> list[int]:
+    """Delete documents by ID along with their chunks, vec0, and FTS5 entries."""
+    if not db_path.exists() or not doc_ids:
+        return []
+    conn = connect_rag_db(db_path)
+    deleted: list[int] = []
+    try:
+        for did in doc_ids:
+            row = conn.execute(
+                "SELECT id FROM documents WHERE id = ?", (did,)
+            ).fetchone()
+            if row is not None:
+                delete_document_and_chunks(conn, int(did))
+                deleted.append(int(did))
+        conn.commit()
+        return deleted
+    finally:
+        conn.close()

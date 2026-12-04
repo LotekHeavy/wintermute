@@ -112,7 +112,10 @@ def _print_help() -> None:
     table.add_row("/rag", "Toggle local Hybrid RAG injection")
     table.add_row("/web [on|off|auto]", "Set or cycle Web Search mode (default: auto)")
     table.add_row("/web-login <url>", "Open local browser to sign into a site (saves session)")
-    table.add_row("/save-rag [-b] <url | 1 2>", "Save URL or Web hit numbers to RAG (-b uses browser session)")
+    table.add_row("/save-rag [-b] [--depth 1] <url|1>", "Save URL(s) or crawl depth 1 into RAG (-b=browser)")
+    table.add_row("/rag-list", "List all indexed files and web pages in local RAG")
+    table.add_row("/rag-delete <id... | all>", "Delete one or more entries from local RAG")
+    table.add_row("/rag-refresh [-b] [id... | all]", "Manually re-fetch stored web URLs (SHA-256 diff)")
     table.add_row("/file <path>", "Attach a local file to your next prompt")
     table.add_row("/copy [code]", "Copy last reply (or last code block) to clipboard")
     table.add_row("/stats", "Show context token estimate and RTX 5070 VRAM usage")
@@ -517,18 +520,37 @@ async def _chat_loop(core: WintermuteCore) -> None:
                 continue
             if cmd == "/save-rag":
                 if not arg:
-                    console.print("[red]Usage: /save-rag [--browser|-b] <url | 1 2 ...>[/red]")
+                    console.print(
+                        "[red]Usage: /save-rag [--browser|-b] [--depth 0|1] [--max-pages N] <url | 1 2 ...>[/red]"
+                    )
                     continue
                 tokens = arg.split()
                 use_browser = False
+                depth = 0
+                max_pages = 15
                 filtered_tokens: list[str] = []
-                for tok in tokens:
+                i = 0
+                while i < len(tokens):
+                    tok = tokens[i]
                     if tok in ("--browser", "-b"):
                         use_browser = True
+                    elif tok == "--depth" and i + 1 < len(tokens) and tokens[i + 1].isdigit():
+                        depth = int(tokens[i + 1])
+                        i += 1
+                    elif tok.startswith("--depth=") and tok.split("=", 1)[1].isdigit():
+                        depth = int(tok.split("=", 1)[1])
+                    elif tok == "--max-pages" and i + 1 < len(tokens) and tokens[i + 1].isdigit():
+                        max_pages = max(1, int(tokens[i + 1]))
+                        i += 1
+                    elif tok.startswith("--max-pages=") and tok.split("=", 1)[1].isdigit():
+                        max_pages = max(1, int(tok.split("=", 1)[1]))
                     else:
                         filtered_tokens.append(tok)
+                    i += 1
                 if not filtered_tokens:
-                    console.print("[red]Usage: /save-rag [--browser|-b] <url | 1 2 ...>[/red]")
+                    console.print(
+                        "[red]Usage: /save-rag [--browser|-b] [--depth 0|1] [--max-pages N] <url | 1 2 ...>[/red]"
+                    )
                     continue
                 urls_to_save: list[str] = []
                 for tok in filtered_tokens:
@@ -544,13 +566,98 @@ async def _chat_loop(core: WintermuteCore) -> None:
                         urls_to_save.append(tok)
                 for url in urls_to_save:
                     try:
-                        res = await core.store_web(url, use_browser=use_browser)
-                        console.print(
-                            f"[green]Stored '{res.title}' ({res.chunks_added} chunks, "
-                            f"dedup={res.deduplicated}) -> {res.archive_path}[/green]"
-                        )
+                        if depth >= 1:
+                            results, errs = await core.store_web_crawl(
+                                url,
+                                depth=depth,
+                                max_pages=max_pages,
+                                use_browser=use_browser,
+                            )
+                            total_chunks = sum(r.chunks_added for r in results)
+                            console.print(
+                                f"[green]Crawled {len(results)} page(s) (+{total_chunks} chunks)[/green]"
+                            )
+                            for r in results:
+                                console.print(
+                                    f"[dim]  - {r.title} ({r.chunks_added} chunks, dedup={r.deduplicated}) — {r.url}[/dim]"
+                                )
+                            for err in errs:
+                                console.print(f"[yellow]  Warning: {err}[/yellow]")
+                        else:
+                            res = await core.store_web(url, use_browser=use_browser)
+                            console.print(
+                                f"[green]Stored '{res.title}' ({res.chunks_added} chunks, "
+                                f"dedup={res.deduplicated}) -> {res.archive_path}[/green]"
+                            )
                     except Exception as exc:
                         console.print(f"[red]Failed to store {url}: {exc}[/red]")
+                continue
+            if cmd == "/rag-list":
+                docs = core.list_rag_documents()
+                if not docs:
+                    console.print("[yellow]Local RAG database is empty.[/yellow]")
+                    continue
+                table = Table(title="Local RAG Documents")
+                table.add_column("ID", style="cyan", justify="right", width=5)
+                table.add_column("Typ", style="green", width=5)
+                table.add_column("Chunks", justify="right", width=7)
+                table.add_column("Titel")
+                table.add_column("Quelle", style="dim")
+                for d in docs:
+                    origin = d.get("url") or d.get("source_path") or ""
+                    table.add_row(
+                        str(d["id"]),
+                        str(d["source_type"]),
+                        str(d["chunk_count"]),
+                        str(d["title"])[:45],
+                        str(origin)[:70],
+                    )
+                console.print(table)
+                continue
+            if cmd == "/rag-delete":
+                if not arg:
+                    console.print("[red]Usage: /rag-delete <id ... | all>[/red]")
+                    continue
+                docs = core.list_rag_documents()
+                if not docs:
+                    console.print("[yellow]Local RAG database is empty.[/yellow]")
+                    continue
+                if arg.lower() == "all":
+                    target_ids = [int(d["id"]) for d in docs]
+                else:
+                    target_ids = [int(t) for t in arg.split() if t.isdigit()]
+                if not target_ids:
+                    console.print("[red]No valid numeric RAG IDs provided.[/red]")
+                    continue
+                if len(target_ids) > 1 or arg.lower() == "all":
+                    confirm = console.input(
+                        f"[yellow]Delete {len(target_ids)} RAG entry/entries? [y/N]: [/yellow]"
+                    ).strip().lower()
+                    if confirm not in ("y", "yes", "j", "ja"):
+                        console.print("[dim]Cancelled.[/dim]")
+                        continue
+                deleted = core.delete_rag_documents(target_ids)
+                console.print(f"[green]Deleted {len(deleted)} RAG entry/entries (IDs: {deleted}).[/green]")
+                continue
+            if cmd == "/rag-refresh":
+                tokens = arg.split() if arg else []
+                use_browser = False
+                target_ids: list[int] = []
+                for tok in tokens:
+                    if tok in ("--browser", "-b"):
+                        use_browser = True
+                    elif tok.isdigit():
+                        target_ids.append(int(tok))
+                console.print("[cyan]Refreshing stored web URLs...[/cyan]")
+                summary = await core.refresh_web_rag(
+                    doc_ids=target_ids or None, use_browser=use_browser
+                )
+                console.print(
+                    f"[green]Refresh complete:[/green] updated={summary['updated']}, "
+                    f"unchanged={summary['unchanged']}"
+                )
+                for err in summary.get("errors", []):
+                    console.print(f"[yellow]  Warning: {err}[/yellow]")
                 continue
             if cmd == "/mcp":
                 tools, errors = await core.mcp_manager.list_all_tools()
@@ -876,6 +983,63 @@ def web_login(
         browsers_dir=core.settings.playwright_browsers_dir,
     )
     console.print("[green]Login session saved.[/green]")
+
+
+@app.command("rag-list")
+def rag_list() -> None:
+    """List all indexed files and web pages in local RAG."""
+    core = WintermuteCore()
+    docs = core.list_rag_documents()
+    if not docs:
+        console.print("[yellow]Local RAG database is empty.[/yellow]")
+        return
+    table = Table(title="Local RAG Documents")
+    table.add_column("ID", style="cyan", justify="right", width=5)
+    table.add_column("Typ", style="green", width=5)
+    table.add_column("Chunks", justify="right", width=7)
+    table.add_column("Titel")
+    table.add_column("Quelle", style="dim")
+    for d in docs:
+        origin = d.get("url") or d.get("source_path") or ""
+        table.add_row(
+            str(d["id"]),
+            str(d["source_type"]),
+            str(d["chunk_count"]),
+            str(d["title"])[:45],
+            str(origin)[:70],
+        )
+    console.print(table)
+
+
+@app.command("rag-delete")
+def rag_delete(
+    doc_ids: Annotated[list[int], typer.Argument(help="Document ID(s) to delete")],
+) -> None:
+    """Delete one or more entries from local RAG by ID."""
+    core = WintermuteCore()
+    deleted = core.delete_rag_documents(doc_ids)
+    console.print(f"[green]Deleted {len(deleted)} RAG entry/entries (IDs: {deleted}).[/green]")
+
+
+@app.command("rag-refresh")
+def rag_refresh(
+    doc_ids: Annotated[
+        Optional[list[int]],
+        typer.Argument(help="Optional web document IDs to refresh (default: all web docs)"),
+    ] = None,
+    browser: Annotated[
+        bool, typer.Option("--browser", "-b", help="Use Playwright browser profile")
+    ] = False,
+) -> None:
+    """Manually re-fetch stored web URLs and re-embed only changed pages."""
+    core = WintermuteCore()
+    summary = asyncio.run(core.refresh_web_rag(doc_ids=doc_ids, use_browser=browser))
+    console.print(
+        f"[green]Refresh complete:[/green] updated={summary['updated']}, "
+        f"unchanged={summary['unchanged']}"
+    )
+    for err in summary.get("errors", []):
+        console.print(f"[yellow]Warning: {err}[/yellow]")
 
 
 @app.command()

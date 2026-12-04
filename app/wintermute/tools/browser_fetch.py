@@ -74,4 +74,4 @@ async def fetch_url_with_browser(
             await context.close()
 
     title, text = clean_html_to_text(html, max_chars=max_chars)
-    return FetchedPage(url=final_url, title=title or final_url, text=text)
+    return FetchedPage(url=final_url, title=title or final_url, text=text, raw_html=html)
