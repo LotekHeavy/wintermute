@@ -9,7 +9,7 @@ import math
 import operator
 import os
 import subprocess
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -210,19 +210,11 @@ def get_system_metrics() -> dict[str, Any]:
     }
 
 
-ShellConfirmFn = Callable[[str], Awaitable[bool] | bool]
-
-
 class ToolRegistry:
     """OpenAI-compatible tool schema builder and safe dispatcher."""
 
-    def __init__(
-        self,
-        core: WintermuteCore,
-        shell_confirm_cb: ShellConfirmFn | None = None,
-    ) -> None:
+    def __init__(self, core: WintermuteCore) -> None:
         self._core = core
-        self._shell_confirm_cb = shell_confirm_cb
 
     def openai_tools(self) -> list[dict[str, Any]]:
         """Return OpenAI tool definitions for /v1/chat/completions."""
@@ -339,26 +331,6 @@ class ToolRegistry:
             },
         ]
 
-        if (
-            self._shell_confirm_cb is not None
-            and self._core.settings.yaml_config.agent.allow_shell_with_confirm
-        ):
-            tools.append(
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "run_powershell",
-                        "description": "Run a Windows PowerShell command (requires explicit user confirmation).",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "command": {"type": "string", "description": "PowerShell command"},
-                            },
-                            "required": ["command"],
-                        },
-                    },
-                }
-            )
         return tools
 
     async def execute(self, name: str, arguments: dict[str, Any]) -> str:
@@ -429,32 +401,6 @@ class ToolRegistry:
                     arguments=dict(arguments.get("arguments") or {}),
                 )
                 return json.dumps(res)
-
-            if name == "run_powershell":
-                if self._shell_confirm_cb is None:
-                    return json.dumps({"ok": False, "error": "Shell confirmation not available"})
-                cmd = str(arguments.get("command", "")).strip()
-                confirmed = self._shell_confirm_cb(cmd)
-                if hasattr(confirmed, "__await__"):
-                    confirmed = await confirmed
-                if not confirmed:
-                    return json.dumps({"ok": False, "error": "User declined command execution"})
-                proc = subprocess.run(
-                    ["powershell", "-NoProfile", "-Command", cmd],
-                    cwd=str(self._core.settings.wintermute_root),
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                    check=False,
-                )
-                return json.dumps(
-                    {
-                        "ok": proc.returncode == 0,
-                        "returncode": proc.returncode,
-                        "stdout": proc.stdout[:6000],
-                        "stderr": proc.stderr[:2000],
-                    }
-                )
 
             return json.dumps({"ok": False, "error": f"Unknown tool: {name}"})
         except Exception as exc:

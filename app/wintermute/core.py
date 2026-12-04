@@ -20,7 +20,7 @@ from wintermute.rag.web_ingest import WebIngestor, WebIngestResult
 from wintermute.router import ForceMode, HeuristicRouter, RouteDecision, WebMode, should_use_web
 from wintermute.sanitizer import sanitize_messages
 from wintermute.sessions import ChatSession, SessionManager
-from wintermute.tools.local_tools import ShellConfirmFn, ToolRegistry
+from wintermute.tools.local_tools import ToolRegistry
 from wintermute.tools.web_search import WebSearchResult, search_web
 
 
@@ -384,7 +384,6 @@ class WintermuteCore:
         web_mode: WebMode | None = None,
         temperature: float | None = None,
         enable_tools: bool | None = None,
-        shell_confirm_cb: ShellConfirmFn | None = None,
         on_tool_event: Callable[[ToolEvent], None] | None = None,
         on_status: Callable[[str], None] | None = None,
         on_content_delta: Callable[[str], None] | None = None,
@@ -445,7 +444,7 @@ class WintermuteCore:
                 web_results=list(prepared.web_results),
             )
 
-        registry = ToolRegistry(self, shell_confirm_cb=shell_confirm_cb)
+        registry = ToolRegistry(self)
         openai_tools = registry.openai_tools()
         working_messages = list(prepared.messages)
         tool_events: list[ToolEvent] = []

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import uuid
 from pathlib import Path
 from typing import Any
+
+from dotenv import load_dotenv
 
 
 class EmbeddingEngine:
@@ -26,6 +29,11 @@ class EmbeddingEngine:
 
     def _get_cpu_model(self) -> Any:
         if self._cpu_model is None:
+            os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+            env_path = Path(__file__).resolve().parents[2] / ".env"
+            if env_path.is_file():
+                load_dotenv(env_path, override=False)
+
             from fastembed import TextEmbedding
 
             self._cache_dir.mkdir(parents=True, exist_ok=True)

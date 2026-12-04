@@ -64,7 +64,6 @@ class AgentConfig(BaseModel):
     enable_tools: bool = True
     max_tool_rounds: int = 4
     auto_compact_threshold: float = 0.75
-    allow_shell_with_confirm: bool = True
 
 
 class RAGConfig(BaseModel):

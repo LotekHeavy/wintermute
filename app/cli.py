@@ -238,16 +238,6 @@ async def _chat_loop(core: WintermuteCore) -> None:
             return None
         return token
 
-    def _confirm_shell(cmd: str) -> bool:
-        ans = console.input(
-            f"\n[yellow]Allow PowerShell command?[/yellow] [bold]{cmd}[/bold] [y/N]: "
-        ).strip().lower()
-        return ans in ("y", "yes", "j", "ja")
-
-    def _on_tool_event(evt: ToolEvent) -> None:
-        args_str = json.dumps(evt.arguments, ensure_ascii=False)
-        console.print(f"[dim][Tool] {evt.name}({args_str[:120]})[/dim]")
-
     console.print(
         Panel(
             f"Wintermute Interactive Chat (web=auto, route=auto, tools={'ON' if tools_enabled else 'OFF'})\n"
@@ -625,13 +615,6 @@ async def _chat_loop(core: WintermuteCore) -> None:
                         tool_log.append(f"  ↳ [Tool] {evt.name}({args_str[:120]})")
                         live.update(_render_live())
 
-                    def _confirm_shell_live(cmd: str) -> bool:
-                        live.stop()
-                        try:
-                            return _confirm_shell(cmd)
-                        finally:
-                            live.start()
-
                     try:
                         res = await core.run_agent_turn(
                             messages=history,
@@ -640,7 +623,6 @@ async def _chat_loop(core: WintermuteCore) -> None:
                             web_mode=web_mode,
                             temperature=temp_override,
                             enable_tools=True,
-                            shell_confirm_cb=_confirm_shell_live,
                             on_tool_event=_on_tool_live,
                             on_status=_on_status,
                             on_content_delta=_on_content,
