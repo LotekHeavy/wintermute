@@ -332,6 +332,29 @@ class ToolRegistry:
                     },
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "ingest_web_resources",
+                    "description": (
+                        "Download documents or archives (.tar.gz, .tgz, .zip, .pdf, .docx, .txt, .md, .html, .xml) "
+                        "from a URL or directory listing, safely extract archives, and index everything into local RAG."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "url": {"type": "string", "description": "Source URL or directory page"},
+                            "extensions": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Optional extension filter e.g. ['.tar.gz'] or ['.pdf']",
+                            },
+                            "max_files": {"type": "integer", "description": "Optional max files to download"},
+                        },
+                        "required": ["url"],
+                    },
+                },
+            },
         ]
 
         return tools
@@ -404,6 +427,29 @@ class ToolRegistry:
                     arguments=dict(arguments.get("arguments") or {}),
                 )
                 return json.dumps(res)
+
+            if name == "ingest_web_resources":
+                ext_arg = arguments.get("extensions")
+                exts = [str(e) for e in ext_arg] if isinstance(ext_arg, list) else None
+                max_f = int(arguments["max_files"]) if arguments.get("max_files") else None
+                rep = await self._core.ingest_web_resources(
+                    url=str(arguments.get("url", "")),
+                    extensions=exts,
+                    max_files=max_f,
+                )
+                return json.dumps(
+                    {
+                        "source_url": rep.source_url,
+                        "downloaded": rep.downloaded,
+                        "extracted_files": rep.extracted_files,
+                        "indexed": rep.indexed,
+                        "updated": rep.updated,
+                        "skipped": rep.skipped,
+                        "chunks_added": rep.chunks_added,
+                        "target_dir": rep.target_dir,
+                        "errors": rep.errors[:10],
+                    }
+                )
 
             return json.dumps({"ok": False, "error": f"Unknown tool: {name}"})
         except Exception as exc:

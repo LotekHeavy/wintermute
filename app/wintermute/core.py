@@ -15,6 +15,7 @@ from wintermute.mcp_ext_client import ExternalMCPManager
 from wintermute.rag.db import delete_documents_by_ids, get_db_stats, list_documents
 from wintermute.rag.embeddings import EmbeddingEngine
 from wintermute.rag.indexer import DocumentIndexer, IngestReport
+from wintermute.rag.resource_ingest import ResourceIngestReport, WebResourceIngestor
 from wintermute.rag.retriever import HybridRetriever, RetrievedChunk, format_rag_context
 from wintermute.rag.web_ingest import WebIngestor, WebIngestResult
 from wintermute.router import ForceMode, HeuristicRouter, RouteDecision, WebMode, should_use_web
@@ -96,6 +97,9 @@ class WintermuteCore:
         self.retriever = HybridRetriever(self.settings, self.embedder)
         self.indexer = DocumentIndexer(self.settings, self.embedder)
         self.web_ingestor = WebIngestor(self.settings, self.embedder)
+        self.resource_ingestor = WebResourceIngestor(
+            self.settings, self.indexer, self.web_ingestor
+        )
         self.mcp_manager = ExternalMCPManager(self.settings.yaml_config.mcp_servers)
         self.sessions = SessionManager(self.settings.chats_dir)
 
@@ -289,6 +293,18 @@ class WintermuteCore:
         """Manually refresh stored web URLs in local RAG."""
         return await self.web_ingestor.refresh_web_documents(
             doc_ids=doc_ids, use_browser=use_browser
+        )
+
+    async def ingest_web_resources(
+        self,
+        url: str,
+        extensions: list[str] | None = None,
+        max_files: int | None = None,
+        use_gpu: bool = False,
+    ) -> ResourceIngestReport:
+        """Download files/archives from URL, extract archives safely, and index into RAG."""
+        return await self.resource_ingestor.ingest_url(
+            url=url, extensions=extensions, max_files=max_files, use_gpu=use_gpu
         )
 
     async def generate_chat_title(self, messages: list[dict[str, Any]]) -> str:

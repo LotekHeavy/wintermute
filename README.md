@@ -60,7 +60,7 @@ Unterstützte Formate in `D:\Wintermute\docs\`: `.pdf`, `.docx`, `.html`, `.htm`
   ```
   Danach im Chat: `/save-rag -b https://meineseite.ch/bereich` (nutzt das persistente Profil unter `D:\Wintermute\data\browser_profile\`).
 - **Unterseiten-Crawl (Depth 1, ohne `robots.txt`) & RAG-Verwaltung:**
-  `/save-rag --depth 1 <url>`, `/rag-list`, `/rag-delete <id...>`, `/rag-refresh [-b] [id...]` (manueller Abruf per SHA-256-Diff).
+  `/save-rag --depth 1 <url>`, `/ingest-url [--ext .tar.gz] <url>` (bzw. `cli.py ingest-url <url> [--gpu-embed]` zum Herunterladen, Entpacken & Indexieren beliebiger Dokumente/Archive), `/rag-list`, `/rag-delete <id...>`, `/rag-refresh [-b] [id...]` (manueller Abruf per SHA-256-Diff).
 - **Relevanz-Filter & Optionales CPU-Reranking:** `rag.min_rrf_score` in `config.yaml` filtert schwache Treffer; optional `rag.rerank_enabled: true` (`BAAI/bge-reranker-v2-m3-int8` auf CPU).
 - **Chat-Verwaltung:** `/new`, `/chats` (`/list`), `/load <nr|id>`, `/save [titel]`, `/delete <nr...|all>`, Auto-Save beim `/exit`.
 - **Steuerung:** `/think`, `/fast`, `/auto`, `/temp <0.0-2.0|auto>`, `/show-think`, `/rag`, `/file <pfad>`, `/copy [code]`, `/stats`, `/mcp`, `/mcp-call`, `/help`.

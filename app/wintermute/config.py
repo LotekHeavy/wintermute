@@ -93,6 +93,9 @@ class WebConfig(BaseModel):
     max_results: int = 5
     max_page_chars: int = 25000
     user_agent: str = "Wintermute/1.0 (+https://localhost)"
+    max_download_files: int = 100
+    max_file_size_mb: int = 100
+    max_total_extract_mb: int = 500
 
 
 class MCPServerConfig(BaseModel):
@@ -192,6 +195,14 @@ class Settings(BaseSettings):
         return self.data_dir / "playwright_browsers"
 
     @property
+    def archives_dir(self) -> Path:
+        return self.data_dir / "archives"
+
+    @property
+    def web_imports_dir(self) -> Path:
+        return self.docs_dir / "web_imports"
+
+    @property
     def logs_dir(self) -> Path:
         return self.wintermute_root / "logs"
 
@@ -228,10 +239,12 @@ def ensure_directories(settings: Settings) -> None:
         settings.app_dir,
         settings.models_dir,
         settings.docs_dir,
+        settings.web_imports_dir,
         settings.rag_dir,
         settings.rag_cache_dir,
         settings.data_dir,
         settings.web_archive_dir,
+        settings.archives_dir,
         settings.chats_dir,
         settings.browser_profile_dir,
         settings.playwright_browsers_dir,

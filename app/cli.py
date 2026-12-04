@@ -113,6 +113,7 @@ def _print_help() -> None:
     table.add_row("/web [on|off|auto]", "Set or cycle Web Search mode (default: auto)")
     table.add_row("/web-login <url>", "Open local browser to sign into a site (saves session)")
     table.add_row("/save-rag [-b] [--depth 1] <url|1>", "Save URL(s) or crawl depth 1 into RAG (-b=browser)")
+    table.add_row("/ingest-url [--ext .tar.gz] <url>", "Download files/archives from URL, extract & index into RAG")
     table.add_row("/rag-list", "List all indexed files and web pages in local RAG")
     table.add_row("/rag-delete <id... | all>", "Delete one or more entries from local RAG")
     table.add_row("/rag-refresh [-b] [id... | all]", "Manually re-fetch stored web URLs (SHA-256 diff)")
@@ -659,6 +660,54 @@ async def _chat_loop(core: WintermuteCore) -> None:
                 for err in summary.get("errors", []):
                     console.print(f"[yellow]  Warning: {err}[/yellow]")
                 continue
+            if cmd == "/ingest-url":
+                if not arg:
+                    console.print(
+                        "[red]Usage: /ingest-url [--ext .tar.gz] [--max-files N] <url>[/red]"
+                    )
+                    continue
+                tokens = arg.split()
+                exts: list[str] = []
+                max_files: int | None = None
+                target_url = ""
+                i = 0
+                while i < len(tokens):
+                    tok = tokens[i]
+                    if tok == "--ext" and i + 1 < len(tokens):
+                        exts.append(tokens[i + 1])
+                        i += 1
+                    elif tok.startswith("--ext="):
+                        exts.append(tok.split("=", 1)[1])
+                    elif tok == "--max-files" and i + 1 < len(tokens) and tokens[i + 1].isdigit():
+                        max_files = max(1, int(tokens[i + 1]))
+                        i += 1
+                    elif tok.startswith("--max-files=") and tok.split("=", 1)[1].isdigit():
+                        max_files = max(1, int(tok.split("=", 1)[1]))
+                    elif not target_url:
+                        target_url = tok
+                    i += 1
+                if not target_url:
+                    console.print(
+                        "[red]Usage: /ingest-url [--ext .tar.gz] [--max-files N] <url>[/red]"
+                    )
+                    continue
+                console.print(f"[cyan]Downloading & ingesting resources from {target_url}...[/cyan]")
+                try:
+                    rep = await core.ingest_web_resources(
+                        url=target_url,
+                        extensions=exts or None,
+                        max_files=max_files,
+                    )
+                    console.print(
+                        f"[green]Done:[/green] downloaded={rep.downloaded}, extracted={rep.extracted_files}, "
+                        f"indexed={rep.indexed}, updated={rep.updated}, skipped={rep.skipped}, "
+                        f"chunks={rep.chunks_added} -> {rep.target_dir}"
+                    )
+                    for err in rep.errors[:10]:
+                        console.print(f"[yellow]  Warning: {err}[/yellow]")
+                except Exception as exc:
+                    console.print(f"[red]Ingest failed: {exc}[/red]")
+                continue
             if cmd == "/mcp":
                 tools, errors = await core.mcp_manager.list_all_tools()
                 table = Table(title="External MCP Tools")
@@ -1039,6 +1088,40 @@ def rag_refresh(
         f"unchanged={summary['unchanged']}"
     )
     for err in summary.get("errors", []):
+        console.print(f"[yellow]Warning: {err}[/yellow]")
+
+
+@app.command("ingest-url")
+def ingest_url_cmd(
+    url: Annotated[str, typer.Argument(help="URL or directory page with documents/archives")],
+    ext: Annotated[
+        Optional[list[str]],
+        typer.Option("--ext", help="Filter extensions (e.g. --ext .tar.gz --ext .pdf)"),
+    ] = None,
+    max_files: Annotated[
+        Optional[int], typer.Option("--max-files", help="Max files to download")
+    ] = None,
+    gpu_embed: Annotated[
+        bool, typer.Option("--gpu-embed", help="Use RTX 5070 in isolated subprocess")
+    ] = False,
+) -> None:
+    """Download linked files/archives from a URL, extract archives safely, and index into RAG."""
+    core = WintermuteCore()
+    console.print(f"[cyan]Downloading & ingesting resources from {url}...[/cyan]")
+    rep = asyncio.run(
+        core.ingest_web_resources(
+            url=url,
+            extensions=ext or None,
+            max_files=max_files,
+            use_gpu=gpu_embed,
+        )
+    )
+    console.print(
+        f"[green]Done:[/green] downloaded={rep.downloaded}, extracted={rep.extracted_files}, "
+        f"indexed={rep.indexed}, updated={rep.updated}, skipped={rep.skipped}, "
+        f"chunks={rep.chunks_added} -> {rep.target_dir}"
+    )
+    for err in rep.errors[:10]:
         console.print(f"[yellow]Warning: {err}[/yellow]")
 
 
