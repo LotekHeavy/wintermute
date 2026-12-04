@@ -6,15 +6,18 @@ from pathlib import Path
 
 import pytest
 
+import httpx
 from wintermute.client import ChatChunk, StreamStats
 from wintermute.config import Settings, YAMLConfig, ensure_directories
 from wintermute.core import WintermuteCore
 from wintermute.tools.local_tools import (
+    fetch_weather,
     get_system_metrics,
     list_local_dir,
     python_calc,
     read_local_file,
 )
+from wintermute.tools.rss import RSSFeedManager, parse_feed_xml
 from wintermute.tools.web_search import FetchedPage, _validate_http_url
 from wintermute.tools.youtube import (
     extract_youtube_video_id,
@@ -195,3 +198,75 @@ async def test_fetch_youtube_content_with_transcript_and_fallback(
     )
     page_empty = await fetch_youtube_content("https://youtu.be/-z0TfOjTAeU")
     assert "[No transcript/captions available for this video]" in page_empty.text
+
+
+@pytest.mark.asyncio
+async def test_prepare_turn_injects_live_runtime_datetime(tmp_path: Path) -> None:
+    settings = Settings(
+        wintermute_root=tmp_path,
+        wintermute_config_path=tmp_path / "app" / "config.yaml",
+        yaml_config=YAMLConfig(),
+    )
+    ensure_directories(settings)
+    core = WintermuteCore(settings=settings)
+    prepared = await core.prepare_turn(
+        messages=[{"role": "user", "content": "Was für Uhrzeit haben wir?"}]
+    )
+    sys_msg = prepared.messages[0]["content"]
+    assert "[Runtime Context] Local date/time:" in sys_msg
+    assert "Zumikon / Zürich, Switzerland" in sys_msg
+
+
+def test_rss_feed_manager_and_xml_parser(tmp_path: Path) -> None:
+    rss_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>Sky News World</title>
+      <item>
+        <title>Breaking Global Update</title>
+        <link>https://news.sky.com/story/123</link>
+        <pubDate>Fri, 05 Dec 2026 00:10:00 +0000</pubDate>
+        <description>&lt;p&gt;Summary &lt;b&gt;text&lt;/b&gt;&lt;/p&gt;</description>
+      </item>
+    </channel></rss>"""
+    items = parse_feed_xml(rss_xml, limit=5)
+    assert len(items) == 1
+    assert items[0]["title"] == "Breaking Global Update"
+    assert items[0]["summary"] == "Summary text"
+
+    mgr = RSSFeedManager(tmp_path / "rss_feeds.json")
+    mgr.add_feed("skynews", "https://feeds.skynews.com/feeds/rss/world.xml")
+    assert len(mgr.list_feeds()) == 1
+    assert mgr.delete_feed("skynews") is True
+    assert mgr.list_feeds() == []
+
+
+@pytest.mark.asyncio
+async def test_fetch_weather_open_meteo_mocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if "geocoding-api.open-meteo.com" in str(request.url):
+            return httpx.Response(
+                200,
+                json={"results": [{"name": "Zumikon", "country_code": "CH", "latitude": 47.33, "longitude": 8.62}]},
+            )
+        if "api.open-meteo.com" in str(request.url):
+            return httpx.Response(
+                200,
+                json={
+                    "current": {"temperature_2m": 3.5, "apparent_temperature": 1.2, "wind_speed_10m": 12.0, "weather_code": 2},
+                    "daily": {"time": ["2026-12-05"], "temperature_2m_max": [6.0], "temperature_2m_min": [0.5], "weather_code": [2]},
+                },
+            )
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(_handler)
+    orig_client = httpx.AsyncClient
+
+    def _mock_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return orig_client(*args, **kwargs)
+
+    monkeypatch.setattr("wintermute.tools.local_tools.httpx.AsyncClient", _mock_client)
+    wx = await fetch_weather("Zumikon, Switzerland")
+    assert wx["ok"] is True
+    assert wx["location"] == "Zumikon, CH"
+    assert wx["temperature_c"] == 3.5
+    assert wx["condition"] == "Partly cloudy"

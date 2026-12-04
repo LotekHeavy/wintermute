@@ -6,6 +6,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from wintermute.router import ForceMode, HeuristicRouter, RouteDecision, WebMode
 from wintermute.sanitizer import sanitize_messages
 from wintermute.sessions import ChatSession, SessionManager
 from wintermute.tools.local_tools import ToolRegistry
+from wintermute.tools.rss import RSSFeedManager
 from wintermute.tools.web_search import WebSearchResult, search_web
 
 
@@ -102,6 +104,7 @@ class WintermuteCore:
         )
         self.mcp_manager = ExternalMCPManager(self.settings.yaml_config.mcp_servers)
         self.sessions = SessionManager(self.settings.chats_dir)
+        self.rss = RSSFeedManager(self.settings.data_dir / "rss_feeds.json")
 
     async def prepare_turn(
         self,
@@ -148,10 +151,17 @@ class WintermuteCore:
             if web_block:
                 context_blocks.append(web_block)
 
+        now_local = datetime.now().astimezone()
+        tz_label = now_local.tzname() or "CET"
+        runtime_line = (
+            f"[Runtime Context] Local date/time: {now_local.strftime('%A, %d.%m.%Y %H:%M')} ({tz_label}). "
+            "Default location: Zumikon / Zürich, Switzerland."
+        )
         sys_parts: list[str] = []
         base_prompt = self.settings.effective_system_prompt
         if base_prompt:
             sys_parts.append(base_prompt)
+        sys_parts.append(runtime_line)
         if context_blocks:
             joined = "\n\n".join(context_blocks)
             sys_parts.append(

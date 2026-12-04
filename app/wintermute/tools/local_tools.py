@@ -14,6 +14,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import httpx
+
 from wintermute.config import resolve_safe_path
 from wintermute.tools.web_search import fetch_url_text, search_web
 
@@ -246,6 +248,100 @@ def get_system_metrics(root_path: Path | None = None) -> dict[str, Any]:
     }
 
 
+_WMO_CODES: dict[int, str] = {
+    0: "Clear sky",
+    1: "Mainly clear",
+    2: "Partly cloudy",
+    3: "Overcast",
+    45: "Fog",
+    48: "Depositing rime fog",
+    51: "Light drizzle",
+    53: "Moderate drizzle",
+    55: "Dense drizzle",
+    61: "Slight rain",
+    63: "Moderate rain",
+    65: "Heavy rain",
+    71: "Slight snow",
+    73: "Moderate snow",
+    75: "Heavy snow",
+    80: "Rain showers",
+    81: "Moderate rain showers",
+    82: "Violent rain showers",
+    95: "Thunderstorm",
+}
+
+
+async def fetch_weather(location: str = "Zumikon, Switzerland") -> dict[str, Any]:
+    """Fetch current weather and 3-day forecast via Open-Meteo (no API key required)."""
+    query = location.strip() or "Zumikon"
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+        geo_resp = await client.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": query, "count": 1, "language": "de", "format": "json"},
+        )
+        geo_resp.raise_for_status()
+        geo_data = geo_resp.json()
+        results = geo_data.get("results") or []
+        if not results and "," in query:
+            # Retry with city name only (e.g. "Zumikon, Switzerland" -> "Zumikon")
+            city_only = query.split(",", 1)[0].strip()
+            geo_resp = await client.get(
+                "https://geocoding-api.open-meteo.com/v1/search",
+                params={"name": city_only, "count": 1, "language": "de", "format": "json"},
+            )
+            geo_resp.raise_for_status()
+            results = geo_resp.json().get("results") or []
+        if not results:
+            return {"ok": False, "error": f"Location not found: {location}"}
+
+        place = results[0]
+        lat = place["latitude"]
+        lon = place["longitude"]
+        resolved_name = f"{place.get('name', query)}, {place.get('country_code', '')}".strip(", ")
+
+        wx_resp = await client.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": lat,
+                "longitude": lon,
+                "current": "temperature_2m,apparent_temperature,wind_speed_10m,weather_code",
+                "daily": "temperature_2m_max,temperature_2m_min,weather_code",
+                "forecast_days": 3,
+                "timezone": "auto",
+            },
+        )
+        wx_resp.raise_for_status()
+        wx = wx_resp.json()
+
+    cur = wx.get("current") or {}
+    daily = wx.get("daily") or {}
+    wmo = int(cur.get("weather_code", -1))
+    forecast: list[dict[str, Any]] = []
+    dates = daily.get("time") or []
+    t_max = daily.get("temperature_2m_max") or []
+    t_min = daily.get("temperature_2m_min") or []
+    codes = daily.get("weather_code") or []
+    for d, hi, lo, c in zip(dates, t_max, t_min, codes):
+        forecast.append(
+            {
+                "date": d,
+                "min_c": lo,
+                "max_c": hi,
+                "condition": _WMO_CODES.get(int(c), f"WMO {c}"),
+            }
+        )
+
+    return {
+        "ok": True,
+        "location": resolved_name,
+        "temperature_c": cur.get("temperature_2m"),
+        "apparent_c": cur.get("apparent_temperature"),
+        "wind_kmh": cur.get("wind_speed_10m"),
+        "condition": _WMO_CODES.get(wmo, f"WMO {wmo}"),
+        "forecast_3d": forecast,
+    }
+
+
 class ToolRegistry:
     """OpenAI-compatible tool schema builder and safe dispatcher."""
 
@@ -391,6 +487,42 @@ class ToolRegistry:
                     },
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "description": "Get live current weather and 3-day forecast for a location (default: Zumikon, Switzerland).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "location": {
+                                "type": "string",
+                                "default": "Zumikon, Switzerland",
+                                "description": "City or place name",
+                            },
+                        },
+                        "required": [],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "fetch_rss_feeds",
+                    "description": "Fetch latest articles from Marcel's saved RSS/Atom feeds (or a specific named feed).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "feed_name": {
+                                "type": "string",
+                                "description": "Optional saved feed name filter (omit to fetch all saved feeds)",
+                            },
+                            "limit": {"type": "integer", "default": 8},
+                        },
+                        "required": [],
+                    },
+                },
+            },
         ]
 
         return tools
@@ -486,6 +618,19 @@ class ToolRegistry:
                         "errors": rep.errors[:10],
                     }
                 )
+
+            if name == "get_weather":
+                loc = str(arguments.get("location") or "Zumikon, Switzerland")
+                return json.dumps(await fetch_weather(loc))
+
+            if name == "fetch_rss_feeds":
+                feed_name = arguments.get("feed_name")
+                lim = int(arguments.get("limit", 8))
+                res = await self._core.rss.fetch_saved(
+                    feed_name=str(feed_name) if feed_name else None,
+                    limit=lim,
+                )
+                return json.dumps(res)
 
             return json.dumps({"ok": False, "error": f"Unknown tool: {name}"})
         except Exception as exc:

@@ -236,6 +236,10 @@ def _print_help() -> None:
     table.add_row("/rag-list", "List all indexed files and web pages in local RAG")
     table.add_row("/rag-delete <id... | all>", "Delete one or more entries from local RAG")
     table.add_row("/rag-refresh [-b] [id... | all]", "Manually re-fetch stored web URLs (SHA-256 diff)")
+    table.add_row("/rss-add <name> <url>", "Save an RSS/Atom feed for news & updates")
+    table.add_row("/rss-list", "List all saved RSS/Atom feeds")
+    table.add_row("/rss-delete <name | nr>", "Remove a saved RSS/Atom feed")
+    table.add_row("/rss [name] [limit]", "Fetch latest items from saved RSS feeds")
     table.add_row("/file <path>", "Attach a local file to your next prompt")
     table.add_row("/copy [code]", "Copy last reply (or last code block) to clipboard")
     table.add_row("/stats", "Show context token estimate and RTX 5070 VRAM usage")
@@ -887,6 +891,72 @@ async def _chat_loop(core: WintermuteCore) -> None:
                     f"unchanged={summary['unchanged']}"
                 )
                 for err in summary.get("errors", []):
+                    console.print(f"[yellow]  Warning: {err}[/yellow]")
+                continue
+            if cmd == "/rss-add":
+                parts_rss = arg.split()
+                if len(parts_rss) < 2:
+                    console.print("[red]Usage: /rss-add <name> <url>[/red]")
+                    continue
+                try:
+                    entry = core.rss.add_feed(parts_rss[0], parts_rss[1])
+                    console.print(
+                        f"[deck.ok]✓ RSS ADDED ::[/deck.ok] {entry['name']} -> {entry['url']}"
+                    )
+                except Exception as exc:
+                    console.print(f"[red]Failed to add RSS feed: {exc}[/red]")
+                continue
+            if cmd == "/rss-list":
+                feeds = core.rss.list_feeds()
+                if not feeds:
+                    console.print("[yellow]No RSS feeds saved. Use /rss-add <name> <url>.[/yellow]")
+                    continue
+                table = Table(title="Saved RSS / Atom Feeds")
+                table.add_column("#", style="cyan", width=3)
+                table.add_column("Name", style="green")
+                table.add_column("URL", style="dim")
+                for idx, f in enumerate(feeds, start=1):
+                    table.add_row(str(idx), f["name"], f["url"])
+                console.print(table)
+                continue
+            if cmd == "/rss-delete":
+                if not arg:
+                    console.print("[red]Usage: /rss-delete <name | nr>[/red]")
+                    continue
+                if core.rss.delete_feed(arg):
+                    console.print(f"[deck.ok]✓ RSS DELETED ::[/deck.ok] {arg}")
+                else:
+                    console.print(f"[yellow]No saved feed matching '{arg}'.[/yellow]")
+                continue
+            if cmd == "/rss":
+                tokens = arg.split() if arg else []
+                feed_filter: str | None = None
+                limit = 8
+                for tok in tokens:
+                    if tok.isdigit():
+                        limit = max(1, min(30, int(tok)))
+                    elif feed_filter is None:
+                        feed_filter = tok
+                console.print("[deck.accent]◈ NET UPLINK :: fetching RSS feeds...[/deck.accent]")
+                res = await core.rss.fetch_saved(feed_name=feed_filter, limit=limit)
+                if not res.get("ok"):
+                    console.print(f"[yellow]{res.get('error', 'Failed to fetch RSS')}[/yellow]")
+                    continue
+                for feed in res.get("feeds", []):
+                    table = Table(title=f"RSS :: {feed['name']}")
+                    table.add_column("#", style="cyan", width=3)
+                    table.add_column("Title")
+                    table.add_column("Published", style="dim", width=22)
+                    table.add_column("Link", style="dim")
+                    for idx, item in enumerate(feed.get("items", []), start=1):
+                        table.add_row(
+                            str(idx),
+                            str(item.get("title", ""))[:65],
+                            str(item.get("published", ""))[:22],
+                            str(item.get("link", ""))[:60],
+                        )
+                    console.print(table)
+                for err in res.get("errors", []):
                     console.print(f"[yellow]  Warning: {err}[/yellow]")
                 continue
             if cmd == "/ingest-url":

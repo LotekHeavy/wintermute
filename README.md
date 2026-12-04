@@ -53,7 +53,8 @@ Unterstützte Formate in `D:\Wintermute\docs\`: `.pdf`, `.docx`, `.html`, `.htm`
 
 ## 5. Interaktive CLI (`cli.py chat`) & Browser-Login
 
-- **Autonome Tools (`/tools`):** Read-Only-Tools (`get_system_metrics`, `search_local_rag`, `web_search`, `fetch_webpage`, `python_calc`, `read_local_file`, `list_local_dir`, `call_external_mcp`) werden bei Bedarf automatisch genutzt (keine Shell-Ausführung).
+- **Autonome Tools (`/tools`):** Read-Only-Tools (`get_system_metrics`, `get_weather`, `fetch_rss_feeds`, `search_local_rag`, `web_search`, `fetch_webpage`, `ingest_web_resources`, `python_calc`, `read_local_file`, `list_local_dir`, `call_external_mcp`) werden bei Bedarf automatisch genutzt (keine Shell-Ausführung).
+- **Laufzeit-Kontext & RSS-Feeds:** Aktuelle lokale Uhrzeit/Datum/Zeitzone (CH) wird automatisch mitgegeben; RSS/Atom-Feeds über `/rss-add <name> <url>`, `/rss-list`, `/rss-delete`, `/rss` verwalten und im Chat direkt abfragen.
 - **Smart-Web (`/web [on|off|auto]`):** Standardmässig `auto` (0-ms-Heuristik).
 - **Eingeloggte & SPA-Webseiten:**
   ```powershell
