@@ -9,6 +9,23 @@ from typing import Any, Literal
 from wintermute.config import RouterConfig
 
 ForceMode = Literal["auto", "fast", "think"]
+WebMode = Literal["off", "on", "auto"]
+
+_WEB_TRIGGER_RE = re.compile(
+    r"(https?://|"
+    r"\b(?:aktuell\w*|heute|neueste\w*|latest|current|news|nachrichten|"
+    r"preis\w*|price\w*|release\w*|version\w*|wetter|weather|kurs|wechselkurs|"
+    r"bundesgericht|bge|2025|2026|2027)\b|"
+    r"\bcve-\d{4}-\d+\b)",
+    re.IGNORECASE,
+)
+
+
+def should_use_web(prompt: str) -> bool:
+    """0-ms deterministic check whether a prompt needs live web search."""
+    if not prompt or not prompt.strip():
+        return False
+    return bool(_WEB_TRIGGER_RE.search(prompt))
 
 _STACKTRACE_PATTERN = re.compile(
     r"(Traceback \(most recent call last\)|"

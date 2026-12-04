@@ -1,7 +1,7 @@
 """Unit tests for the 0-ms deterministic HeuristicRouter."""
 
 from wintermute.config import RouterConfig
-from wintermute.router import HeuristicRouter
+from wintermute.router import HeuristicRouter, should_use_web
 
 
 def test_router_defaults_to_fast() -> None:
@@ -47,3 +47,12 @@ def test_router_detects_length_stacktrace_multifile_and_keywords() -> None:
     kw_dec = router.route("Bitte prüfe einen Edge Case")
     assert kw_dec.mode == "think"
     assert kw_dec.reason == "keyword:edge case"
+
+
+def test_should_use_web_heuristic() -> None:
+    assert should_use_web("Was ist die aktuelle Python Version 2026?") is True
+    assert should_use_web("Wie ist der Bitcoin Preis heute?") is True
+    assert should_use_web("Prüfe https://example.com/docs") is True
+    assert should_use_web("Wieviel Memory verbrauchst du aktuell?") is True
+    assert should_use_web("Erkläre den Unterschied zwischen List und Tuple in Python.") is False
+    assert should_use_web("Schreibe eine FastAPI Route für Healthcheck.") is False

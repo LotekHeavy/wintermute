@@ -123,6 +123,19 @@ def parse_xml(file_path: Path) -> ParsedDocument:
     return ParsedDocument(title=file_path.stem, text="\n".join(texts))
 
 
+def parse_text(file_path: Path) -> ParsedDocument:
+    """Read plain text or Markdown, extracting first '# Heading' as title if present."""
+    raw = file_path.read_text(encoding="utf-8", errors="replace").strip()
+    title = file_path.stem
+    if file_path.suffix.lower() == ".md":
+        for line in raw.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("# "):
+                title = stripped[2:].strip() or title
+                break
+    return ParsedDocument(title=title, text=raw)
+
+
 def parse_document(file_path: Path) -> ParsedDocument:
     """Dispatch document parsing based on file extension."""
     ext = file_path.suffix.lower()
@@ -134,6 +147,8 @@ def parse_document(file_path: Path) -> ParsedDocument:
         return parse_html(file_path)
     if ext == ".xml":
         return parse_xml(file_path)
+    if ext in (".md", ".txt"):
+        return parse_text(file_path)
     raise ValueError(f"Unsupported file extension: {ext}")
 
 

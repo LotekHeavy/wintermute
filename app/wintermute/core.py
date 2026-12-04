@@ -16,7 +16,7 @@ from wintermute.rag.embeddings import EmbeddingEngine
 from wintermute.rag.indexer import DocumentIndexer, IngestReport
 from wintermute.rag.retriever import HybridRetriever, RetrievedChunk, format_rag_context
 from wintermute.rag.web_ingest import WebIngestor, WebIngestResult
-from wintermute.router import ForceMode, HeuristicRouter, RouteDecision
+from wintermute.router import ForceMode, HeuristicRouter, RouteDecision, WebMode, should_use_web
 from wintermute.sanitizer import sanitize_messages
 from wintermute.tools.web_search import WebSearchResult, search_web
 
@@ -80,6 +80,7 @@ class WintermuteCore:
         force_mode: ForceMode = "auto",
         use_rag: bool = False,
         use_web: bool = False,
+        web_mode: WebMode | None = None,
         rag_top_k: int | None = None,
     ) -> PreparedTurn:
         """Sanitize history, route fast/think, and optionally inject RAG/Web context."""
@@ -101,7 +102,11 @@ class WintermuteCore:
             if rag_block:
                 context_blocks.append(rag_block)
 
-        if use_web and user_query:
+        resolved_web_mode: WebMode = web_mode if web_mode is not None else ("on" if use_web else "off")
+        do_web = resolved_web_mode == "on" or (
+            resolved_web_mode == "auto" and should_use_web(user_query)
+        )
+        if do_web and user_query:
             web_results = await search_web(
                 user_query, config=self.settings.yaml_config.web
             )
@@ -109,18 +114,39 @@ class WintermuteCore:
             if web_block:
                 context_blocks.append(web_block)
 
+        sys_parts: list[str] = []
+        base_prompt = self.settings.effective_system_prompt
+        if base_prompt:
+            sys_parts.append(base_prompt)
         if context_blocks:
             joined = "\n\n".join(context_blocks)
-            sanitized = [
-                {
-                    "role": "system",
-                    "content": (
-                        "Use the following verified context when relevant and cite sources:\n\n"
-                        f"{joined}"
-                    ),
-                },
-                *sanitized,
-            ]
+            sys_parts.append(
+                "Use the following verified context when relevant and cite sources:\n\n"
+                f"{joined}"
+            )
+
+        if sys_parts:
+            combined_sys = "\n\n".join(sys_parts)
+            if sanitized and sanitized[0].get("role") == "system":
+                existing_sys = str(sanitized[0].get("content", "")).strip()
+                if base_prompt and base_prompt in existing_sys:
+                    if context_blocks:
+                        sanitized[0] = {
+                            **sanitized[0],
+                            "content": f"{existing_sys}\n\n{sys_parts[-1]}",
+                        }
+                elif existing_sys:
+                    sanitized[0] = {
+                        **sanitized[0],
+                        "content": f"{combined_sys}\n\n{existing_sys}",
+                    }
+                else:
+                    sanitized[0] = {**sanitized[0], "content": combined_sys}
+            else:
+                sanitized = [
+                    {"role": "system", "content": combined_sys},
+                    *sanitized,
+                ]
 
         return PreparedTurn(
             messages=sanitized,
@@ -135,6 +161,7 @@ class WintermuteCore:
         force_mode: ForceMode = "auto",
         use_rag: bool = False,
         use_web: bool = False,
+        web_mode: WebMode | None = None,
         rag_top_k: int | None = None,
         max_tokens: int | None = None,
         temperature: float | None = None,
@@ -145,6 +172,7 @@ class WintermuteCore:
             force_mode=force_mode,
             use_rag=use_rag,
             use_web=use_web,
+            web_mode=web_mode,
             rag_top_k=rag_top_k,
         )
         stream = self.llm.stream_chat(
@@ -161,6 +189,7 @@ class WintermuteCore:
         force_mode: ForceMode = "auto",
         use_rag: bool = False,
         use_web: bool = False,
+        web_mode: WebMode | None = None,
         rag_top_k: int | None = None,
         max_tokens: int | None = None,
         temperature: float | None = None,
@@ -171,6 +200,7 @@ class WintermuteCore:
             force_mode=force_mode,
             use_rag=use_rag,
             use_web=use_web,
+            web_mode=web_mode,
             rag_top_k=rag_top_k,
         )
         content, reasoning, stats = await self.llm.chat(

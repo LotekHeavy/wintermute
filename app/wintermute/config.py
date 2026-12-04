@@ -20,6 +20,12 @@ class LLMConfig(BaseModel):
     thinking_injection_mode: Literal["chat_template_kwargs", "system_prefix", "both"] = (
         "chat_template_kwargs"
     )
+    system_prompt: str = (
+        "You are Wintermute, a local AI assistant. Be direct, technical, and concise "
+        'without fluff. Match the user\'s language: German (CH spelling using "ss" '
+        'instead of "ß") or English (US).'
+    )
+    system_prompt_file: str = "system_prompt.local.txt"
 
 
 class RouterConfig(BaseModel):
@@ -57,7 +63,7 @@ class RAGConfig(BaseModel):
     vec_weight: float = 0.6
     fts_weight: float = 0.4
     allowed_extensions: list[str] = Field(
-        default_factory=lambda: [".pdf", ".docx", ".html", ".htm", ".xml"]
+        default_factory=lambda: [".pdf", ".docx", ".html", ".htm", ".xml", ".md", ".txt"]
     )
 
 
@@ -160,6 +166,18 @@ class Settings(BaseSettings):
     @property
     def start_script_path(self) -> Path:
         return self.app_dir / "start_server.ps1"
+
+    @property
+    def effective_system_prompt(self) -> str:
+        """Return personal system prompt from local file if present, else config.yaml default."""
+        prompt_file = self.yaml_config.llm.system_prompt_file.strip()
+        if prompt_file:
+            candidate = resolve_safe_path(self.app_dir, prompt_file)
+            if candidate.is_file():
+                text = candidate.read_text(encoding="utf-8").strip()
+                if text:
+                    return text
+        return self.yaml_config.llm.system_prompt.strip()
 
 
 def load_yaml_config(config_path: Path) -> YAMLConfig:

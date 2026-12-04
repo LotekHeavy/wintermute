@@ -4,6 +4,8 @@
 *.key
 *.pem
 *token*
+*.local.txt
+app/system_prompt.local.txt
 !.env.example
 
 # Binaries, Models & Runtime Data

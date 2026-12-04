@@ -51,25 +51,35 @@ def test_incremental_ingest_and_hybrid_search(tmp_path: Path) -> None:
         "<doc><title>Architektur</title><body>sqlite-vec und FTS5 Hybrid Search</body></doc>",
         encoding="utf-8",
     )
+    md_file = settings.docs_dir / "runbook.md"
+    md_file.write_text(
+        "# Hetzner Server Runbook\n\nApache2 und MariaDB auf Ubuntu 26.04 LTS.\n",
+        encoding="utf-8",
+    )
+    txt_file = settings.docs_dir / "todo.txt"
+    txt_file.write_text("Backup Check jeden Sonntag mit BorgBackup.", encoding="utf-8")
 
     embedder = _FakeEmbedder()
     indexer = DocumentIndexer(settings, embedder)  # type: ignore[arg-type]
 
     report1 = indexer.ingest(use_gpu=False)
-    assert report1.indexed == 2
+    assert report1.indexed == 4
     assert report1.deleted == 0
     assert report1.errors == []
 
     # Second run skips unchanged files
     report2 = indexer.ingest(use_gpu=False)
     assert report2.indexed == 0
-    assert report2.skipped == 2
+    assert report2.skipped == 4
 
     # Hybrid search finds expected document
     retriever = HybridRetriever(settings, embedder)  # type: ignore[arg-type]
     hits = retriever.search("Gewährleistungsfrist", top_k=3)
     assert len(hits) >= 1
     assert any("24 Monate" in h.content for h in hits)
+
+    md_hits = retriever.search("Hetzner Server Runbook", top_k=3)
+    assert any("Apache2" in h.content for h in md_hits)
 
     # Deleting file removes it on next ingest
     xml_file.unlink()

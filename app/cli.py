@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import shlex
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -18,8 +21,9 @@ from rich.table import Table
 
 from wintermute.client import LLMServerUnavailableError, StreamStats
 from wintermute.config import resolve_safe_path
-from wintermute.core import WintermuteCore
-from wintermute.router import ForceMode
+from wintermute.core import PreparedTurn, WintermuteCore
+from wintermute.router import ForceMode, WebMode
+from wintermute.tools.web_search import WebSearchResult
 
 app = typer.Typer(
     name="wintermute",
@@ -27,6 +31,8 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 console = Console()
+
+_CODE_BLOCK_RE = re.compile(r"```(?:[\w.+-]+)?\n(.*?)```", re.DOTALL)
 
 
 def _format_stats(mode: str, reason: str, stats: StreamStats | None) -> str:
@@ -39,18 +45,93 @@ def _format_stats(mode: str, reason: str, stats: StreamStats | None) -> str:
     )
 
 
+def _copy_to_clipboard(text: str) -> None:
+    subprocess.run(
+        ["clip"],
+        input=text.encode("utf-16-le"),
+        check=True,
+    )
+
+
+def _extract_last_code_block(text: str) -> str:
+    matches = _CODE_BLOCK_RE.findall(text)
+    if not matches:
+        return ""
+    return matches[-1].strip()
+
+
+def _estimate_history_tokens(history: list[dict[str, str]]) -> int:
+    total_chars = sum(len(m.get("content", "")) for m in history)
+    return max(0, total_chars // 4)
+
+
+def _query_nvidia_vram() -> str:
+    try:
+        proc = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,memory.used,memory.total,utilization.gpu",
+                "--format=csv,noheader",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    except Exception:
+        pass
+    return "unavailable"
+
+
+def _create_prompt_session(history_path: Path):
+    if not sys.stdin.isatty():
+        return None
+    try:
+        from prompt_toolkit import PromptSession
+        from prompt_toolkit.history import FileHistory
+
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        return PromptSession(history=FileHistory(str(history_path)))
+    except Exception:
+        return None
+
+
+def _print_help() -> None:
+    table = Table(title="Wintermute Chat Commands")
+    table.add_column("Command", style="cyan")
+    table.add_column("Description")
+    table.add_row("/think | /fast | /auto", "Set reasoning mode (default: auto)")
+    table.add_row("/rag", "Toggle local Hybrid RAG injection")
+    table.add_row("/web [on|off|auto]", "Set or cycle Web Search mode (default: auto)")
+    table.add_row("/save-rag <url | 1 2>", "Save URL or last Web hit numbers to local RAG")
+    table.add_row("/file <path>", "Attach a local file to your next prompt")
+    table.add_row("/copy [code]", "Copy last reply (or last code block) to clipboard")
+    table.add_row("/stats", "Show context token estimate and RTX 5070 VRAM usage")
+    table.add_row("/mcp", "List available tools from external MCP servers")
+    table.add_row("/mcp-call <srv> <tool> [json]", "Call an external MCP tool and add result to context")
+    table.add_row("/clear", "Clear conversation history")
+    table.add_row("/save [path]", "Export chat history to D:\\Wintermute\\data")
+    table.add_row("/help", "Show this command reference")
+    table.add_row("/exit", "Exit chat")
+    console.print(table)
+
+
 async def _run_streaming_turn(
     core: WintermuteCore,
     messages: list[dict[str, str]],
     force_mode: ForceMode,
     use_rag: bool,
-    use_web: bool,
-) -> tuple[str, StreamStats | None]:
+    use_web: bool = False,
+    web_mode: WebMode | None = None,
+) -> tuple[str, StreamStats | None, PreparedTurn]:
     prepared, stream = await core.stream_chat(
         messages=messages,
         force_mode=force_mode,
         use_rag=use_rag,
         use_web=use_web,
+        web_mode=web_mode,
     )
     console.print(
         f"[dim]Route: {prepared.decision.mode} ({prepared.decision.reason}), "
@@ -73,24 +154,39 @@ async def _run_streaming_turn(
                     final_stats = chunk.stats
     except (asyncio.CancelledError, KeyboardInterrupt):
         console.print("\n[yellow]Stream cancelled by user (Ctrl+C).[/yellow]")
-        return "".join(collected), final_stats
+        return "".join(collected), final_stats, prepared
 
     console.print(
         f"[dim]{_format_stats(prepared.decision.mode, prepared.decision.reason, final_stats)}[/dim]"
     )
-    return "".join(collected), final_stats
+    if prepared.rag_chunks:
+        console.print("[dim]RAG Sources:[/dim]")
+        for idx, ch in enumerate(prepared.rag_chunks, start=1):
+            origin = ch.url or ch.source_path
+            title = ch.title or Path(ch.source_path).name
+            console.print(f"[dim]  [{idx}] {title} — {origin}[/dim]")
+    if prepared.web_results:
+        console.print("[dim]Web Sources:[/dim]")
+        for idx, res in enumerate(prepared.web_results, start=1):
+            console.print(f"[dim]  [{idx}] {res.title} — {res.url}[/dim]")
+    return "".join(collected), final_stats, prepared
 
 
 async def _chat_loop(core: WintermuteCore) -> None:
     history: list[dict[str, str]] = []
     force_mode: ForceMode = "auto"
     use_rag = False
-    use_web = False
+    web_mode: WebMode = "auto"
+    last_web_results: list[WebSearchResult] = []
+    last_reply = ""
+    pending_files: list[str] = []
+
+    session = _create_prompt_session(core.settings.logs_dir / "cli_history.txt")
 
     console.print(
         Panel(
-            "Wintermute Interactive Chat\n"
-            "Commands: /think, /fast, /auto, /rag, /web, /save-rag <url>, /mcp, /clear, /save [path], /exit",
+            "Wintermute Interactive Chat (web=auto, route=auto)\n"
+            "Type /help for all commands (/think, /fast, /rag, /web, /save-rag, /file, /copy, /stats, /mcp-call, /exit)",
             title="Wintermute",
             border_style="cyan",
         )
@@ -98,7 +194,10 @@ async def _chat_loop(core: WintermuteCore) -> None:
 
     while True:
         try:
-            prompt = console.input("\n[bold cyan]You>[/bold cyan] ").strip()
+            if session is not None:
+                prompt = (await session.prompt_async("\nYou> ")).strip()
+            else:
+                prompt = console.input("\n[bold cyan]You>[/bold cyan] ").strip()
         except (EOFError, KeyboardInterrupt):
             console.print("\n[dim]Bye.[/dim]")
             break
@@ -113,6 +212,9 @@ async def _chat_loop(core: WintermuteCore) -> None:
 
             if cmd in ("/exit", "/quit"):
                 break
+            if cmd == "/help":
+                _print_help()
+                continue
             if cmd == "/think":
                 force_mode = "think"
                 console.print("[green]Mode locked to THINK.[/green]")
@@ -130,12 +232,62 @@ async def _chat_loop(core: WintermuteCore) -> None:
                 console.print(f"[green]Local RAG: {'ON' if use_rag else 'OFF'}[/green]")
                 continue
             if cmd == "/web":
-                use_web = not use_web
-                console.print(f"[green]Web Search: {'ON' if use_web else 'OFF'}[/green]")
+                arg_l = arg.lower()
+                if arg_l in ("on", "off", "auto"):
+                    web_mode = arg_l  # type: ignore[assignment]
+                else:
+                    cycle: dict[WebMode, WebMode] = {"off": "auto", "auto": "on", "on": "off"}
+                    web_mode = cycle[web_mode]
+                console.print(f"[green]Web Search mode: {web_mode.upper()}[/green]")
                 continue
             if cmd == "/clear":
                 history.clear()
+                pending_files.clear()
                 console.print("[yellow]Conversation history cleared.[/yellow]")
+                continue
+            if cmd == "/copy":
+                if not last_reply:
+                    console.print("[yellow]No reply to copy yet.[/yellow]")
+                    continue
+                target_text = (
+                    _extract_last_code_block(last_reply)
+                    if arg.lower() == "code"
+                    else last_reply
+                )
+                if not target_text:
+                    console.print("[yellow]No fenced code block found in last reply.[/yellow]")
+                    continue
+                _copy_to_clipboard(target_text)
+                console.print(
+                    f"[green]Copied {'code block' if arg.lower() == 'code' else 'last reply'} ({len(target_text)} chars) to clipboard.[/green]"
+                )
+                continue
+            if cmd == "/file":
+                if not arg:
+                    console.print("[red]Usage: /file <path>[/red]")
+                    continue
+                fpath = Path(arg.strip().strip('"').strip("'")).expanduser().resolve()
+                if not fpath.is_file():
+                    console.print(f"[red]File not found: {fpath}[/red]")
+                    continue
+                content = fpath.read_text(encoding="utf-8", errors="replace")
+                pending_files.append(f"[File: {fpath.name}]\n```\n{content}\n```")
+                console.print(
+                    f"[green]Attached '{fpath.name}' ({len(content)} chars) to your next prompt.[/green]"
+                )
+                continue
+            if cmd == "/stats":
+                est_tokens = _estimate_history_tokens(history)
+                slot_ctx = max(
+                    1, core.settings.llama_ctx_size // max(1, core.settings.llama_parallel)
+                )
+                pct = (est_tokens / slot_ctx) * 100.0
+                vram = _query_nvidia_vram()
+                console.print(
+                    f"[cyan]History:[/cyan] {len(history)} msgs (~{est_tokens} / {slot_ctx} slot tokens, {pct:.1f}%)\n"
+                    f"[cyan]Modes:[/cyan] route={force_mode}, rag={'ON' if use_rag else 'OFF'}, web={web_mode}\n"
+                    f"[cyan]GPU VRAM:[/cyan] {vram}"
+                )
                 continue
             if cmd == "/save":
                 target = arg or f"chat_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
@@ -146,16 +298,30 @@ async def _chat_loop(core: WintermuteCore) -> None:
                 continue
             if cmd == "/save-rag":
                 if not arg:
-                    console.print("[red]Usage: /save-rag <url>[/red]")
+                    console.print("[red]Usage: /save-rag <url | 1 2 ...>[/red]")
                     continue
-                try:
-                    res = await core.store_web(arg)
-                    console.print(
-                        f"[green]Stored '{res.title}' ({res.chunks_added} chunks, "
-                        f"dedup={res.deduplicated}) -> {res.archive_path}[/green]"
-                    )
-                except Exception as exc:
-                    console.print(f"[red]Failed to store URL: {exc}[/red]")
+                tokens = arg.split()
+                urls_to_save: list[str] = []
+                for tok in tokens:
+                    if tok.isdigit():
+                        idx = int(tok) - 1
+                        if 0 <= idx < len(last_web_results):
+                            urls_to_save.append(last_web_results[idx].url)
+                        else:
+                            console.print(
+                                f"[yellow]Web source index {tok} out of range (last hits: {len(last_web_results)}).[/yellow]"
+                            )
+                    else:
+                        urls_to_save.append(tok)
+                for url in urls_to_save:
+                    try:
+                        res = await core.store_web(url)
+                        console.print(
+                            f"[green]Stored '{res.title}' ({res.chunks_added} chunks, "
+                            f"dedup={res.deduplicated}) -> {res.archive_path}[/green]"
+                        )
+                    except Exception as exc:
+                        console.print(f"[red]Failed to store {url}: {exc}[/red]")
                 continue
             if cmd == "/mcp":
                 tools, errors = await core.mcp_manager.list_all_tools()
@@ -169,19 +335,59 @@ async def _chat_loop(core: WintermuteCore) -> None:
                 for srv, err in errors.items():
                     console.print(f"[yellow]MCP server '{srv}' error: {err}[/yellow]")
                 continue
-            console.print(f"[red]Unknown command: {cmd}[/red]")
+            if cmd == "/mcp-call":
+                try:
+                    call_parts = shlex.split(arg)
+                except ValueError as exc:
+                    console.print(f"[red]Invalid arguments: {exc}[/red]")
+                    continue
+                if len(call_parts) < 2:
+                    console.print("[red]Usage: /mcp-call <server> <tool> [json_args][/red]")
+                    continue
+                srv_name, tool_name = call_parts[0], call_parts[1]
+                tool_args: dict = {}
+                if len(call_parts) > 2:
+                    try:
+                        tool_args = json.loads(" ".join(call_parts[2:]))
+                    except json.JSONDecodeError as exc:
+                        console.print(f"[red]Invalid JSON arguments: {exc}[/red]")
+                        continue
+                res = await core.mcp_manager.call_tool(srv_name, tool_name, tool_args)
+                if not res.get("ok"):
+                    console.print(f"[red]MCP call failed: {res.get('error', 'unknown error')}[/red]")
+                    continue
+                output_text = str(res.get("output", ""))
+                console.print(Panel(output_text[:2000], title=f"MCP: {srv_name}.{tool_name}", border_style="green"))
+                history.append(
+                    {
+                        "role": "system",
+                        "content": f"[External MCP Result: {srv_name}.{tool_name}]\n{output_text}",
+                    }
+                )
+                console.print("[dim]Added MCP result to conversation context.[/dim]")
+                continue
+            console.print(f"[red]Unknown command: {cmd} (type /help)[/red]")
             continue
 
-        history.append({"role": "user", "content": prompt})
+        if pending_files:
+            full_prompt = "\n\n".join([*pending_files, prompt])
+            pending_files.clear()
+        else:
+            full_prompt = prompt
+
+        history.append({"role": "user", "content": full_prompt})
         try:
-            reply, _ = await _run_streaming_turn(
+            reply, _, prepared = await _run_streaming_turn(
                 core=core,
                 messages=history,
                 force_mode=force_mode,
                 use_rag=use_rag,
-                use_web=use_web,
+                web_mode=web_mode,
             )
+            if prepared.web_results:
+                last_web_results = prepared.web_results
             if reply:
+                last_reply = reply
                 history.append({"role": "assistant", "content": reply})
         except LLMServerUnavailableError as exc:
             console.print(f"[bold red]{exc}[/bold red]")
@@ -272,7 +478,7 @@ def ingest(
         typer.Option("--docs-dir", help="Override documents directory inside D:\\Wintermute"),
     ] = None,
 ) -> None:
-    """Index PDF, DOCX, HTML, and XML files into local sqlite-vec + FTS5 RAG."""
+    """Index PDF, DOCX, HTML, XML, MD, and TXT files into local sqlite-vec + FTS5 RAG."""
     core = WintermuteCore()
     console.print(
         f"[cyan]Starting RAG ingestion (mode={'GPU' if gpu_embed else 'CPU'})...[/cyan]"
