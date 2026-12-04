@@ -113,7 +113,7 @@ async def test_run_agent_turn_executes_tool_call_and_synthesizes(
     assert res.content == "Das Ergebnis ist 42."
     assert deltas == ["Das Ergebnis ", "ist 42."]
     assert any("python_calc" in s for s in statuses)
-    assert any("gestreamt" in s for s in statuses)
+    assert any("STREAMING OUTPUT" in s for s in statuses)
 
 
 def test_validate_http_url_adds_https_and_blocks_file_scheme() -> None:

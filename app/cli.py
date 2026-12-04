@@ -13,10 +13,12 @@ from pathlib import Path
 from typing import Annotated, Optional
 
 import typer
+from rich import box
 from rich.console import Console, Group
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.panel import Panel
+from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
@@ -26,13 +28,20 @@ from wintermute.router import ForceMode, WebMode
 from wintermute.sessions import SessionSummary, format_display_datetime
 from wintermute.tools.browser_fetch import open_login_browser
 from wintermute.tools.web_search import WebSearchResult
+from wintermute.ui_theme import (
+    build_deck_banner,
+    create_console,
+    format_prompt_plain,
+    format_prompt_tokens,
+    format_telemetry,
+)
 
 app = typer.Typer(
     name="wintermute",
     help="Wintermute — Local AI Coding, Reasoning, RAG & MCP Assistant",
     no_args_is_help=True,
 )
-console = Console()
+console = create_console()
 
 _CODE_BLOCK_RE = re.compile(r"```(?:[\w.+-]+)?\n(.*?)```", re.DOTALL)
 
@@ -94,9 +103,17 @@ def _create_prompt_session(history_path: Path):
     try:
         from prompt_toolkit import PromptSession
         from prompt_toolkit.history import FileHistory
+        from prompt_toolkit.styles import Style
 
         history_path.parent.mkdir(parents=True, exist_ok=True)
-        return PromptSession(history=FileHistory(str(history_path)))
+        pt_style = Style.from_dict(
+            {
+                "deck": "ansibrightcyan bold",
+                "sess": "ansigreen",
+                "arrow": "ansibrightcyan",
+            }
+        )
+        return PromptSession(history=FileHistory(str(history_path)), style=pt_style)
     except Exception:
         return None
 
@@ -237,8 +254,8 @@ async def _chat_loop(core: WintermuteCore) -> None:
         current_session_id = saved.id
         current_session_title = saved.title
         console.print(
-            f"[green]Saved chat:[/green] '{saved.title}' "
-            f"({format_display_datetime(saved.updated_at)}, id={saved.id})"
+            f"[deck.ok]✓ ARCHIVED ::[/deck.ok] '{saved.title}' "
+            f"[deck.meta]({format_display_datetime(saved.updated_at)}, id={saved.id})[/deck.meta]"
         )
 
     def _resolve_session_id(token: str) -> str | None:
@@ -251,23 +268,26 @@ async def _chat_loop(core: WintermuteCore) -> None:
         return token
 
     console.print(
-        Panel(
-            f"Wintermute Interactive Chat (web=auto, route=auto, tools={'ON' if tools_enabled else 'OFF'})\n"
-            "Type /help for all commands (/think, /show-think, /tools, /rag, /web, /save-rag, /file, /copy, /stats, /exit)",
-            title="Wintermute",
-            border_style="cyan",
+        build_deck_banner(
+            llama_url=core.settings.llama_base_url,
+            mode=force_mode,
+            web_mode=web_mode,
+            tools_on=tools_enabled,
+            rag_on=use_rag,
         )
     )
 
     while True:
         try:
             if session is not None:
-                prompt = (await session.prompt_async("\nYou> ")).strip()
+                prompt = (
+                    await session.prompt_async(format_prompt_tokens(current_session_title))
+                ).strip()
             else:
-                prompt = console.input("\n[bold cyan]You>[/bold cyan] ").strip()
+                prompt = console.input(format_prompt_plain(current_session_title)).strip()
         except (EOFError, KeyboardInterrupt):
             await _autosave_current()
-            console.print("\n[dim]Bye.[/dim]")
+            console.print("\n[deck.meta]// DECK DISCONNECTED.[/deck.meta]")
             break
 
         if not prompt:
@@ -763,31 +783,33 @@ async def _chat_loop(core: WintermuteCore) -> None:
         history.append({"role": "user", "content": full_prompt})
         history, was_compacted = await core.compact_history_if_needed(history)
         if was_compacted:
-            console.print("[dim]Older conversation turns auto-compacted to fit VRAM slot.[/dim]")
+            console.print(
+                "[deck.meta]◈ CONTEXT FOLDED :: older turns compressed to preserve VRAM slot[/deck.meta]"
+            )
 
         try:
             if tools_enabled:
-                status_text = "Starte Anfrage..."
+                status_text = "NEURAL CORE :: initializing..."
                 streamed_content: list[str] = []
                 streamed_reasoning: list[str] = []
                 tool_log: list[str] = []
 
                 with Live(
-                    Text(f"● {status_text}", style="cyan"),
+                    Text(f"◈ {status_text}", style="bright_cyan"),
                     console=console,
                     refresh_per_second=12,
                     vertical_overflow="visible",
                 ) as live:
                     def _render_live() -> Group:
-                        parts: list = [Text(f"● {status_text}", style="cyan")]
+                        parts: list = [Text(f"◈ {status_text}", style="bright_cyan")]
                         for tline in tool_log:
                             parts.append(Text(tline, style="dim"))
                         if show_think and streamed_reasoning:
                             parts.append(
                                 Panel(
                                     "".join(streamed_reasoning).strip(),
-                                    title="Thinking",
-                                    border_style="dim",
+                                    title="DEEP REASONING",
+                                    border_style="dim cyan",
                                 )
                             )
                         if streamed_content:
@@ -810,7 +832,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
 
                     def _on_tool_live(evt: ToolEvent) -> None:
                         args_str = json.dumps(evt.arguments, ensure_ascii=False)
-                        tool_log.append(f"  ↳ [Tool] {evt.name}({args_str[:120]})")
+                        tool_log.append(f"  ↳ EXEC :: {evt.name}({args_str[:120]})")
                         live.update(_render_live())
 
                     try:
@@ -836,7 +858,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
                             history.pop()
                         continue
 
-                    status_text = "Fertig."
+                    status_text = "LINK IDLE // COMPLETE"
                     live.update(_render_live())
 
                 eff_temp = (
@@ -845,23 +867,20 @@ async def _chat_loop(core: WintermuteCore) -> None:
                     else res.prepared.decision.temperature
                 )
                 console.print(
-                    f"[dim]Route: {res.prepared.decision.mode} ({res.prepared.decision.reason}), "
-                    f"temp={eff_temp}[/dim]"
-                )
-                console.print(
-                    f"[dim]{_format_stats(res.prepared.decision.mode, res.prepared.decision.reason, res.stats)}[/dim]"
+                    f"[deck.meta]{format_telemetry(res.prepared.decision.mode, res.prepared.decision.reason, eff_temp, res.stats)}[/deck.meta]"
                 )
                 if res.prepared.rag_chunks:
-                    console.print("[dim]RAG Sources:[/dim]")
+                    console.print("[deck.meta]RAG Sources:[/deck.meta]")
                     for idx, ch in enumerate(res.prepared.rag_chunks, start=1):
                         origin = ch.url or ch.source_path
                         title = ch.title or Path(ch.source_path).name
-                        console.print(f"[dim]  [{idx}] {title} — {origin}[/dim]")
+                        console.print(f"[deck.meta]  [{idx}] {title} — {origin}[/deck.meta]")
                 if res.web_results:
                     last_web_results = res.web_results
-                    console.print("[dim]Web Sources:[/dim]")
+                    console.print("[deck.meta]Web Sources:[/deck.meta]")
                     for idx, w in enumerate(res.web_results, start=1):
-                        console.print(f"[dim]  [{idx}] {w.title} — {w.url}[/dim]")
+                        console.print(f"[deck.meta]  [{idx}] {w.title} — {w.url}[/deck.meta]")
+                console.print(Rule(style="deck.rule"))
                 if res.content:
                     last_reply = res.content
                     history.append({"role": "assistant", "content": res.content})

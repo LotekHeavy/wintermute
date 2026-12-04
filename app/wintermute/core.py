@@ -126,7 +126,7 @@ class WintermuteCore:
 
         if use_rag and user_query:
             if on_status is not None:
-                on_status("Lokales RAG wird durchsucht...")
+                on_status("RAG MATRIX :: querying local index...")
             rag_chunks = await asyncio.to_thread(
                 self.retriever.search, user_query, rag_top_k
             )
@@ -140,7 +140,7 @@ class WintermuteCore:
         )
         if do_web and user_query:
             if on_status is not None:
-                on_status("Web-Suche läuft...")
+                on_status("NET UPLINK :: scanning public sources...")
             web_results = await search_web(
                 user_query, config=self.settings.yaml_config.web
             )
@@ -466,14 +466,14 @@ class WintermuteCore:
             ):
                 if ch.reasoning:
                     if not saw_r and on_status is not None:
-                        on_status("Denkprozess läuft...")
+                        on_status("DEEP REASONING :: active...")
                         saw_r = True
                     r_parts.append(ch.reasoning)
                     if on_reasoning_delta is not None:
                         on_reasoning_delta(ch.reasoning)
                 if ch.content:
                     if not saw_c and on_status is not None:
-                        on_status("Antwort wird gestreamt...")
+                        on_status("STREAMING OUTPUT...")
                         saw_c = True
                     c_parts.append(ch.content)
                     if on_content_delta is not None:
@@ -484,7 +484,7 @@ class WintermuteCore:
 
         if not tools_enabled:
             if on_status is not None:
-                on_status("Modell denkt nach...")
+                on_status("NEURAL CORE :: processing...")
             content, reasoning, stats = await _stream_plain(prepared.messages)
             return AgentTurnResult(
                 prepared=prepared,
@@ -505,7 +505,7 @@ class WintermuteCore:
 
         for _ in range(max(1, agent_cfg.max_tool_rounds)):
             if on_status is not None:
-                on_status("Modell denkt nach / prüft Tools...")
+                on_status("NEURAL CORE :: evaluating tools...")
             c_parts: list[str] = []
             r_parts: list[str] = []
             assembled_tool_calls: list[dict[str, Any]] = []
@@ -520,14 +520,14 @@ class WintermuteCore:
                 ):
                     if ch.reasoning:
                         if not saw_r and on_status is not None:
-                            on_status("Denkprozess läuft...")
+                            on_status("DEEP REASONING :: active...")
                             saw_r = True
                         r_parts.append(ch.reasoning)
                         if on_reasoning_delta is not None:
                             on_reasoning_delta(ch.reasoning)
                     if ch.content:
                         if not saw_c and on_status is not None:
-                            on_status("Antwort wird gestreamt...")
+                            on_status("STREAMING OUTPUT...")
                             saw_c = True
                         c_parts.append(ch.content)
                         if on_content_delta is not None:
@@ -580,7 +580,7 @@ class WintermuteCore:
                     parsed_args = {}
 
                 if on_status is not None:
-                    on_status(f"Tool wird ausgeführt: {fn_name}...")
+                    on_status(f"EXEC MODULE :: {fn_name}...")
                 result_str = await registry.execute(fn_name, parsed_args)
                 if fn_name == "web_search":
                     try:
@@ -617,7 +617,7 @@ class WintermuteCore:
                 )
 
         if on_status is not None:
-            on_status("Finale Antwort wird gestreamt...")
+            on_status("SYNTHESIZING OUTPUT...")
         content, reasoning, last_stats = await _stream_plain(working_messages)
         return AgentTurnResult(
             prepared=prepared,
