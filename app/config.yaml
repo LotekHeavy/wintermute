@@ -25,6 +25,19 @@ router:
     - trade-off
     - sicherheit
     - security
+    - vergleiche
+    - beweise
+    - berechne
+    - analyse
+    - konzept
+    - gesetz
+    - vertrag
+
+agent:
+  enable_tools: true
+  max_tool_rounds: 4
+  auto_compact_threshold: 0.75
+  allow_shell_with_confirm: true
 
 rag:
   embedding_model: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2

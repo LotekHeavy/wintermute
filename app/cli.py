@@ -21,7 +21,7 @@ from rich.table import Table
 
 from wintermute.client import LLMServerUnavailableError, StreamStats
 from wintermute.config import resolve_safe_path
-from wintermute.core import PreparedTurn, WintermuteCore
+from wintermute.core import PreparedTurn, ToolEvent, WintermuteCore
 from wintermute.router import ForceMode, WebMode
 from wintermute.tools.web_search import WebSearchResult
 
@@ -103,6 +103,8 @@ def _print_help() -> None:
     table.add_column("Command", style="cyan")
     table.add_column("Description")
     table.add_row("/think | /fast | /auto", "Set reasoning mode (default: auto)")
+    table.add_row("/show-think", "Toggle displaying model reasoning before answers")
+    table.add_row("/tools", "Toggle autonomous tool-calling (default: ON)")
     table.add_row("/rag", "Toggle local Hybrid RAG injection")
     table.add_row("/web [on|off|auto]", "Set or cycle Web Search mode (default: auto)")
     table.add_row("/save-rag <url | 1 2>", "Save URL or last Web hit numbers to local RAG")
@@ -125,6 +127,7 @@ async def _run_streaming_turn(
     use_rag: bool,
     use_web: bool = False,
     web_mode: WebMode | None = None,
+    show_think: bool = False,
 ) -> tuple[str, StreamStats | None, PreparedTurn]:
     prepared, stream = await core.stream_chat(
         messages=messages,
@@ -143,10 +146,13 @@ async def _run_streaming_turn(
         console.print(f"[dim]Web hits: {len(prepared.web_results)} results[/dim]")
 
     collected: list[str] = []
+    reasoning_collected: list[str] = []
     final_stats: StreamStats | None = None
     try:
         with Live(Markdown(""), console=console, refresh_per_second=12) as live:
             async for chunk in stream:
+                if chunk.reasoning:
+                    reasoning_collected.append(chunk.reasoning)
                 if chunk.content:
                     collected.append(chunk.content)
                     live.update(Markdown("".join(collected)))
@@ -155,6 +161,15 @@ async def _run_streaming_turn(
     except (asyncio.CancelledError, KeyboardInterrupt):
         console.print("\n[yellow]Stream cancelled by user (Ctrl+C).[/yellow]")
         return "".join(collected), final_stats, prepared
+
+    if show_think and reasoning_collected:
+        console.print(
+            Panel(
+                "".join(reasoning_collected).strip(),
+                title="Thinking",
+                border_style="dim",
+            )
+        )
 
     console.print(
         f"[dim]{_format_stats(prepared.decision.mode, prepared.decision.reason, final_stats)}[/dim]"
@@ -177,16 +192,28 @@ async def _chat_loop(core: WintermuteCore) -> None:
     force_mode: ForceMode = "auto"
     use_rag = False
     web_mode: WebMode = "auto"
+    tools_enabled = core.settings.yaml_config.agent.enable_tools
+    show_think = False
     last_web_results: list[WebSearchResult] = []
     last_reply = ""
     pending_files: list[str] = []
 
     session = _create_prompt_session(core.settings.logs_dir / "cli_history.txt")
 
+    def _confirm_shell(cmd: str) -> bool:
+        ans = console.input(
+            f"\n[yellow]Allow PowerShell command?[/yellow] [bold]{cmd}[/bold] [y/N]: "
+        ).strip().lower()
+        return ans in ("y", "yes", "j", "ja")
+
+    def _on_tool_event(evt: ToolEvent) -> None:
+        args_str = json.dumps(evt.arguments, ensure_ascii=False)
+        console.print(f"[dim][Tool] {evt.name}({args_str[:120]})[/dim]")
+
     console.print(
         Panel(
-            "Wintermute Interactive Chat (web=auto, route=auto)\n"
-            "Type /help for all commands (/think, /fast, /rag, /web, /save-rag, /file, /copy, /stats, /mcp-call, /exit)",
+            f"Wintermute Interactive Chat (web=auto, route=auto, tools={'ON' if tools_enabled else 'OFF'})\n"
+            "Type /help for all commands (/think, /show-think, /tools, /rag, /web, /save-rag, /file, /copy, /stats, /exit)",
             title="Wintermute",
             border_style="cyan",
         )
@@ -226,6 +253,18 @@ async def _chat_loop(core: WintermuteCore) -> None:
             if cmd == "/auto":
                 force_mode = "auto"
                 console.print("[green]Mode set to AUTO (0-ms heuristic).[/green]")
+                continue
+            if cmd == "/show-think":
+                show_think = not show_think
+                console.print(
+                    f"[green]Show thinking: {'ON' if show_think else 'OFF'}[/green]"
+                )
+                continue
+            if cmd == "/tools":
+                tools_enabled = not tools_enabled
+                console.print(
+                    f"[green]Autonomous tools: {'ON' if tools_enabled else 'OFF'}[/green]"
+                )
                 continue
             if cmd == "/rag":
                 use_rag = not use_rag
@@ -285,7 +324,8 @@ async def _chat_loop(core: WintermuteCore) -> None:
                 vram = _query_nvidia_vram()
                 console.print(
                     f"[cyan]History:[/cyan] {len(history)} msgs (~{est_tokens} / {slot_ctx} slot tokens, {pct:.1f}%)\n"
-                    f"[cyan]Modes:[/cyan] route={force_mode}, rag={'ON' if use_rag else 'OFF'}, web={web_mode}\n"
+                    f"[cyan]Modes:[/cyan] route={force_mode}, tools={'ON' if tools_enabled else 'OFF'}, "
+                    f"show_think={'ON' if show_think else 'OFF'}, rag={'ON' if use_rag else 'OFF'}, web={web_mode}\n"
                     f"[cyan]GPU VRAM:[/cyan] {vram}"
                 )
                 continue
@@ -376,19 +416,62 @@ async def _chat_loop(core: WintermuteCore) -> None:
             full_prompt = prompt
 
         history.append({"role": "user", "content": full_prompt})
+        history, was_compacted = await core.compact_history_if_needed(history)
+        if was_compacted:
+            console.print("[dim]Older conversation turns auto-compacted to fit VRAM slot.[/dim]")
+
         try:
-            reply, _, prepared = await _run_streaming_turn(
-                core=core,
-                messages=history,
-                force_mode=force_mode,
-                use_rag=use_rag,
-                web_mode=web_mode,
-            )
-            if prepared.web_results:
-                last_web_results = prepared.web_results
-            if reply:
-                last_reply = reply
-                history.append({"role": "assistant", "content": reply})
+            if tools_enabled:
+                res = await core.run_agent_turn(
+                    messages=history,
+                    force_mode=force_mode,
+                    use_rag=use_rag,
+                    web_mode=web_mode,
+                    enable_tools=True,
+                    shell_confirm_cb=_confirm_shell,
+                    on_tool_event=_on_tool_event,
+                )
+                console.print(
+                    f"[dim]Route: {res.prepared.decision.mode} ({res.prepared.decision.reason}), "
+                    f"temp={res.prepared.decision.temperature}[/dim]"
+                )
+                if show_think and res.reasoning.strip():
+                    console.print(
+                        Panel(res.reasoning.strip(), title="Thinking", border_style="dim")
+                    )
+                if res.content:
+                    console.print(Markdown(res.content))
+                console.print(
+                    f"[dim]{_format_stats(res.prepared.decision.mode, res.prepared.decision.reason, res.stats)}[/dim]"
+                )
+                if res.prepared.rag_chunks:
+                    console.print("[dim]RAG Sources:[/dim]")
+                    for idx, ch in enumerate(res.prepared.rag_chunks, start=1):
+                        origin = ch.url or ch.source_path
+                        title = ch.title or Path(ch.source_path).name
+                        console.print(f"[dim]  [{idx}] {title} — {origin}[/dim]")
+                if res.web_results:
+                    last_web_results = res.web_results
+                    console.print("[dim]Web Sources:[/dim]")
+                    for idx, w in enumerate(res.web_results, start=1):
+                        console.print(f"[dim]  [{idx}] {w.title} — {w.url}[/dim]")
+                if res.content:
+                    last_reply = res.content
+                    history.append({"role": "assistant", "content": res.content})
+            else:
+                reply, _, prepared = await _run_streaming_turn(
+                    core=core,
+                    messages=history,
+                    force_mode=force_mode,
+                    use_rag=use_rag,
+                    web_mode=web_mode,
+                    show_think=show_think,
+                )
+                if prepared.web_results:
+                    last_web_results = prepared.web_results
+                if reply:
+                    last_reply = reply
+                    history.append({"role": "assistant", "content": reply})
         except LLMServerUnavailableError as exc:
             console.print(f"[bold red]{exc}[/bold red]")
             history.pop()

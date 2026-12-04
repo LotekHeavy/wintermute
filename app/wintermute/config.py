@@ -47,8 +47,24 @@ class RouterConfig(BaseModel):
             "trade-off",
             "sicherheit",
             "security",
+            "vergleiche",
+            "beweise",
+            "berechne",
+            "analyse",
+            "konzept",
+            "gesetz",
+            "vertrag",
         ]
     )
+
+
+class AgentConfig(BaseModel):
+    """Autonomous tool-calling and context compaction settings."""
+
+    enable_tools: bool = True
+    max_tool_rounds: int = 4
+    auto_compact_threshold: float = 0.75
+    allow_shell_with_confirm: bool = True
 
 
 class RAGConfig(BaseModel):
@@ -91,6 +107,7 @@ class YAMLConfig(BaseModel):
 
     llm: LLMConfig = Field(default_factory=LLMConfig)
     router: RouterConfig = Field(default_factory=RouterConfig)
+    agent: AgentConfig = Field(default_factory=AgentConfig)
     rag: RAGConfig = Field(default_factory=RAGConfig)
     web: WebConfig = Field(default_factory=WebConfig)
     mcp_servers: list[MCPServerConfig] = Field(default_factory=list)

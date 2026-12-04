@@ -219,3 +219,58 @@ class WintermuteLLMClient:
             if chunk.stats is not None:
                 final_stats = chunk.stats
         return "".join(content_parts), "".join(reasoning_parts), final_stats
+
+    async def chat_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        decision: RouteDecision,
+        tools: list[dict[str, Any]],
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+    ) -> tuple[dict[str, Any], StreamStats]:
+        """Run a non-streaming OpenAI-compatible completion with tool definitions."""
+        payload = self._build_payload(
+            messages=messages,
+            decision=decision,
+            stream=False,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
+
+        url = f"{self._base_url}/chat/completions"
+        start_t = time.perf_counter()
+        timeout = httpx.Timeout(self._config.timeout_seconds, connect=5.0)
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                resp = await client.post(url, json=payload)
+                if resp.status_code >= 400:
+                    body = resp.text
+                    raise LLMServerUnavailableError(
+                        f"llama-server returned HTTP {resp.status_code}: {body[:500]}"
+                    )
+                data = resp.json()
+        except httpx.ConnectError as exc:
+            raise LLMServerUnavailableError(
+                f"Cannot connect to llama-server at {self._base_url}. "
+                "Start it via '.\\start_server.ps1 -Action start'."
+            ) from exc
+        except httpx.TimeoutException as exc:
+            raise LLMServerUnavailableError(
+                f"llama-server request timed out after {self._config.timeout_seconds}s"
+            ) from exc
+
+        total_ms = (time.perf_counter() - start_t) * 1000.0
+        usage = data.get("usage") or {}
+        comp_tokens = int(usage.get("completion_tokens", 0) or 0)
+        tps = comp_tokens / (total_ms / 1000.0) if total_ms > 0 else 0.0
+        choices = data.get("choices") or []
+        message = dict((choices[0].get("message") or {}) if choices else {})
+        stats = StreamStats(
+            ttft_ms=None,
+            total_ms=total_ms,
+            completion_tokens=comp_tokens,
+            tokens_per_second=tps,
+        )
+        return message, stats

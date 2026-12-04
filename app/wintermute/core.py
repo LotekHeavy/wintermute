@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
+import json
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from wintermute.rag.retriever import HybridRetriever, RetrievedChunk, format_rag
 from wintermute.rag.web_ingest import WebIngestor, WebIngestResult
 from wintermute.router import ForceMode, HeuristicRouter, RouteDecision, WebMode, should_use_web
 from wintermute.sanitizer import sanitize_messages
+from wintermute.tools.local_tools import ShellConfirmFn, ToolRegistry
 from wintermute.tools.web_search import WebSearchResult, search_web
 
 
@@ -29,6 +31,27 @@ class PreparedTurn:
     decision: RouteDecision
     rag_chunks: list[RetrievedChunk]
     web_results: list[WebSearchResult]
+
+
+@dataclass(slots=True)
+class ToolEvent:
+    """Record of a single autonomous tool invocation."""
+
+    name: str
+    arguments: dict[str, Any]
+    result_preview: str
+
+
+@dataclass(slots=True)
+class AgentTurnResult:
+    """Complete result of an autonomous agent turn."""
+
+    prepared: PreparedTurn
+    content: str
+    reasoning: str
+    stats: StreamStats
+    tool_events: list[ToolEvent] = field(default_factory=list)
+    web_results: list[WebSearchResult] = field(default_factory=list)
 
 
 def _extract_last_user_text(messages: list[dict[str, Any]]) -> str:
@@ -239,3 +262,190 @@ class WintermuteCore:
             "rag": rag_stats,
             "mcp": mcp_health,
         }
+
+    async def compact_history_if_needed(
+        self, history: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Summarize older turns when estimated tokens exceed auto_compact_threshold."""
+        if len(history) <= 6:
+            return history, False
+        slot_ctx = max(
+            1, self.settings.llama_ctx_size // max(1, self.settings.llama_parallel)
+        )
+        threshold = int(
+            slot_ctx * self.settings.yaml_config.agent.auto_compact_threshold
+        )
+        est_tokens = sum(len(str(m.get("content", ""))) for m in history) // 4
+        if est_tokens < threshold:
+            return history, False
+
+        older = sanitize_messages(history[:-4])
+        recent = list(history[-4:])
+        summary_prompt = [
+            {
+                "role": "system",
+                "content": (
+                    "Summarize the following earlier conversation turns concisely "
+                    "(key facts, decisions, file paths, and open tasks) in bullet points."
+                ),
+            },
+            {
+                "role": "user",
+                "content": json.dumps(older, ensure_ascii=False)[:12000],
+            },
+        ]
+        decision = self.router.route("", force_mode="fast")
+        try:
+            summary, _, _ = await self.llm.chat(
+                messages=summary_prompt, decision=decision, max_tokens=512
+            )
+        except Exception:
+            return history, False
+
+        compacted = [
+            {
+                "role": "system",
+                "content": f"[Conversation Summary]\n{summary.strip()}",
+            },
+            *recent,
+        ]
+        return compacted, True
+
+    async def run_agent_turn(
+        self,
+        messages: list[dict[str, Any]],
+        force_mode: ForceMode = "auto",
+        use_rag: bool = False,
+        use_web: bool = False,
+        web_mode: WebMode | None = None,
+        enable_tools: bool | None = None,
+        shell_confirm_cb: ShellConfirmFn | None = None,
+        on_tool_event: Callable[[ToolEvent], None] | None = None,
+    ) -> AgentTurnResult:
+        """Run an LLM-agnostic OpenAI tool-calling turn with automatic plain-chat fallback."""
+        prepared = await self.prepare_turn(
+            messages=messages,
+            force_mode=force_mode,
+            use_rag=use_rag,
+            use_web=use_web,
+            web_mode=web_mode,
+        )
+        agent_cfg = self.settings.yaml_config.agent
+        tools_enabled = (
+            agent_cfg.enable_tools if enable_tools is None else enable_tools
+        )
+        if not tools_enabled:
+            content, reasoning, stats = await self.llm.chat(
+                messages=prepared.messages, decision=prepared.decision
+            )
+            return AgentTurnResult(
+                prepared=prepared,
+                content=content,
+                reasoning=reasoning,
+                stats=stats,
+                web_results=list(prepared.web_results),
+            )
+
+        registry = ToolRegistry(self, shell_confirm_cb=shell_confirm_cb)
+        openai_tools = registry.openai_tools()
+        working_messages = list(prepared.messages)
+        tool_events: list[ToolEvent] = []
+        web_results = list(prepared.web_results)
+        last_stats = StreamStats(
+            ttft_ms=None, total_ms=0.0, completion_tokens=0, tokens_per_second=0.0
+        )
+
+        for _ in range(max(1, agent_cfg.max_tool_rounds)):
+            try:
+                msg, last_stats = await self.llm.chat_with_tools(
+                    messages=working_messages,
+                    decision=prepared.decision,
+                    tools=openai_tools,
+                )
+            except LLMServerUnavailableError as exc:
+                err_txt = str(exc)
+                if "HTTP 400" in err_txt or "HTTP 501" in err_txt:
+                    content, reasoning, stats = await self.llm.chat(
+                        messages=prepared.messages, decision=prepared.decision
+                    )
+                    return AgentTurnResult(
+                        prepared=prepared,
+                        content=content,
+                        reasoning=reasoning,
+                        stats=stats,
+                        web_results=web_results,
+                    )
+                raise
+
+            tool_calls = msg.get("tool_calls") or []
+            if not tool_calls:
+                return AgentTurnResult(
+                    prepared=prepared,
+                    content=str(msg.get("content") or ""),
+                    reasoning=str(msg.get("reasoning_content") or ""),
+                    stats=last_stats,
+                    tool_events=tool_events,
+                    web_results=web_results,
+                )
+
+            working_messages.append(msg)
+            for tc in tool_calls:
+                fn = tc.get("function") or {}
+                fn_name = str(fn.get("name", ""))
+                raw_args = fn.get("arguments") or "{}"
+                try:
+                    parsed_args = (
+                        json.loads(raw_args)
+                        if isinstance(raw_args, str)
+                        else dict(raw_args)
+                    )
+                except json.JSONDecodeError:
+                    parsed_args = {}
+
+                result_str = await registry.execute(fn_name, parsed_args)
+                if fn_name == "web_search":
+                    try:
+                        hits = json.loads(result_str)
+                        if isinstance(hits, list):
+                            for h in hits:
+                                if isinstance(h, dict) and h.get("url"):
+                                    web_results.append(
+                                        WebSearchResult(
+                                            title=str(h.get("title", "")),
+                                            url=str(h.get("url", "")),
+                                            snippet=str(h.get("snippet", "")),
+                                        )
+                                    )
+                    except Exception:
+                        pass
+
+                evt = ToolEvent(
+                    name=fn_name,
+                    arguments=parsed_args,
+                    result_preview=result_str[:160],
+                )
+                tool_events.append(evt)
+                if on_tool_event is not None:
+                    on_tool_event(evt)
+
+                working_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": str(tc.get("id", fn_name)),
+                        "name": fn_name,
+                        "content": result_str,
+                    }
+                )
+
+        # Final synthesis turn without tools after max_tool_rounds
+        content, reasoning, last_stats = await self.llm.chat(
+            messages=working_messages, decision=prepared.decision
+        )
+        return AgentTurnResult(
+            prepared=prepared,
+            content=content,
+            reasoning=reasoning,
+            stats=last_stats,
+            tool_events=tool_events,
+            web_results=web_results,
+        )
