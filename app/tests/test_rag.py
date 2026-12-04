@@ -9,7 +9,7 @@ import pytest
 
 from wintermute.config import Settings, YAMLConfig, ensure_directories
 from wintermute.rag.db import delete_documents_by_ids, list_documents
-from wintermute.rag.indexer import DocumentIndexer, chunk_text
+from wintermute.rag.indexer import DocumentIndexer, chunk_text, clean_embedded_blobs
 from wintermute.rag.retriever import HybridRetriever
 from wintermute.rag.web_ingest import WebIngestor
 from wintermute.tools.web_search import FetchedPage, extract_internal_links
@@ -168,3 +168,17 @@ async def test_web_crawl_depth1_and_manual_refresh(
     ref2 = await ingestor.refresh_web_documents()
     assert ref2["updated"] == 1
     assert ref2["unchanged"] == 1
+
+
+def test_clean_embedded_blobs_strips_base64_and_truncates() -> None:
+    sample = (
+        "Article intro.\n"
+        "begin-base64 644 poc.tar.gz\n"
+        + ("A" * 70 + "\n") * 20
+        + "====\n"
+        "Article conclusion."
+    )
+    cleaned = clean_embedded_blobs(sample, max_chars=200)
+    assert "embedded base64 archive omitted" in cleaned
+    assert "AAAA" not in cleaned
+    assert len(clean_embedded_blobs("x" * 500, max_chars=100)) <= 120

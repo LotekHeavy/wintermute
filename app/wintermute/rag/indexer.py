@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import subprocess
 import time
 from collections.abc import Callable
@@ -159,6 +160,27 @@ def parse_document(file_path: Path) -> ParsedDocument:
     raise ValueError(f"Unsupported file extension: {ext}")
 
 
+_BASE64_BLOCK_RE = re.compile(
+    r"^begin-base64\s+\d+\s+[^\n]+\n.*?^====\s*$",
+    re.MULTILINE | re.DOTALL,
+)
+_UUENCODE_BLOCK_RE = re.compile(
+    r"^begin\s+[0-7]{3,4}\s+[^\n]+\n.*?^end\s*$",
+    re.MULTILINE | re.DOTALL,
+)
+_DENSE_B64_RUN_RE = re.compile(r"(?:^[A-Za-z0-9+/=]{60,}\r?\n){12,}", re.MULTILINE)
+
+
+def clean_embedded_blobs(text: str, max_chars: int = 500000) -> str:
+    """Strip embedded Base64/uuencode binary blobs and cap per-file character length."""
+    cleaned = _BASE64_BLOCK_RE.sub("[embedded base64 archive omitted]", text)
+    cleaned = _UUENCODE_BLOCK_RE.sub("[embedded uuencode archive omitted]", cleaned)
+    cleaned = _DENSE_B64_RUN_RE.sub("[embedded encoded data omitted]\n", cleaned)
+    if max_chars > 0 and len(cleaned) > max_chars:
+        cleaned = cleaned[:max_chars] + "\n...[truncated]"
+    return cleaned
+
+
 def chunk_text(text: str, chunk_size: int = 1000, chunk_overlap: int = 200) -> list[str]:
     """Split text into overlapping chunks, preferring paragraph/line boundaries."""
     cleaned = text.strip()
@@ -302,8 +324,11 @@ class DocumentIndexer:
                         on_progress(f"INDEXING [{idx_doc}/{total_docs}] :: {file_path.name}")
                     try:
                         parsed = parse_document(file_path)
+                        cleaned_text = clean_embedded_blobs(
+                            parsed.text, max_chars=rag_cfg.max_file_chars
+                        )
                         chunks = chunk_text(
-                            parsed.text,
+                            cleaned_text,
                             chunk_size=rag_cfg.chunk_size,
                             chunk_overlap=rag_cfg.chunk_overlap,
                         )
@@ -313,7 +338,18 @@ class DocumentIndexer:
                             )
                             continue
 
-                        vectors = self._embedder.embed_texts(chunks, use_gpu=use_gpu)
+                        if not use_gpu and len(chunks) > 64:
+                            vectors: list[list[float]] = []
+                            for b_start in range(0, len(chunks), 64):
+                                batch = chunks[b_start : b_start + 64]
+                                vectors.extend(self._embedder.embed_texts(batch, use_gpu=False))
+                                if on_progress is not None:
+                                    done_c = min(b_start + len(batch), len(chunks))
+                                    on_progress(
+                                        f"INDEXING [{idx_doc}/{total_docs}] :: {file_path.name} ({done_c}/{len(chunks)} chunks)"
+                                    )
+                        else:
+                            vectors = self._embedder.embed_texts(chunks, use_gpu=use_gpu)
                         now_iso = datetime.now(timezone.utc).isoformat()
                         mtime_iso = datetime.fromtimestamp(
                             file_path.stat().st_mtime, tz=timezone.utc
