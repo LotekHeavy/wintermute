@@ -158,4 +158,4 @@ git commit -m "Update Wintermute"
 git push origin main
 ```
 
-`.gitignore` schliesst `.env`, `*.local.txt`, Tokens, `*.gguf`, `/llama.cpp/`, `/models/`, `.venv/`, `/rag/`, `/data/`, `/docs/`, `/workspace/` und `/logs/` strikt aus.
+`.gitignore` schliesst `.env`, `*.local.txt`, Tokens, `*.gguf`, `/llama.cpp/`, `/models/`, `.venv/`, `/rag/`, `/data/`, `/docs/` und `/logs/` strikt aus.
