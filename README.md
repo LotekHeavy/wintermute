@@ -2,12 +2,22 @@
 
 Lokaler Single-User-KI-Assistent für Windows 11 Pro (nativ unter PowerShell, RTX 5070 12 GB VRAM, Ryzen 7 7700).
 
-## 1. Einrichtung (Windows 11 PowerShell)
+## 1. Voraussetzungen & Erstinstallation (Windows 11 PowerShell)
+
+**Voraussetzungen:**
+- Windows 11 Pro (nativ unter PowerShell, kein WSL2 nötig)
+- Python 3.12+ (empfohlen via `uv` für schnelle, vorkompilierte Wheels)
+- NVIDIA-GPU mit aktuellem Treiber (Referenz-Setup: RTX 5070 mit 12 GB VRAM; bei weniger VRAM `LLAMA_CTX_SIZE` / `LLAMA_NGL` in `app/.env` reduzieren)
+
+### Schritt A — Repository klonen & Python-Umgebung einrichten
 
 ```powershell
+git clone https://github.com/LotekHeavy/wintermute.git D:\Wintermute
 cd D:\Wintermute\app
 .\setup_venv.ps1
 ```
+
+*(Falls du ein anderes Laufwerk/Verzeichnis wählst, passe nach dem Setup `WINTERMUTE_ROOT` und die Pfade in `app\.env` an.)*
 
 Das Skript:
 - legt fehlende Unterordner unter `D:\Wintermute` idempotent an,
@@ -17,6 +27,23 @@ Das Skript:
 - initialisiert Git in `D:\Wintermute` (`git init`).
 
 *(Hinweis: Für `web-login` / `/save-rag -b` einmalig `.\.venv\Scripts\playwright.exe install chromium` mit `PLAYWRIGHT_BROWSERS_PATH=D:\Wintermute\data\playwright_browsers` ausführen.)*
+
+### Schritt B — `llama.cpp` (Inference-Server) installieren
+
+1. Lade das aktuelle **Windows CUDA-Release** (`llama-...-bin-win-cuda-...-x64.zip` sowie das zugehörige `cudart-llama-bin-win-cuda-...-x64.zip`) von `https://github.com/ggml-org/llama.cpp/releases` herunter.
+2. Entpacke beide Archive zusammen nach `D:\Wintermute\llama.cpp\`, sodass `D:\Wintermute\llama.cpp\llama-server.exe` direkt dort liegt (oder setze `LLAMA_SERVER_PATH` in `app\.env`).
+
+### Schritt C — LLM-Modell (`.gguf`) herunterladen
+
+1. Lade ein passendes GGUF-Modell von Hugging Face herunter — empfohlen für 12 GB VRAM: **Gemma 4 12B** (`Q4_K_M` oder `Q4_0`, z. B. `gemma-4-12b-it-qat-q4_0.gguf`).
+2. Lege die `.gguf`-Datei in `D:\Wintermute\models\` ab. `start_server.ps1` erkennt das Modell dort automatisch (alternativ explizit über `LLAMA_MODEL_PATH` in `app\.env` angeben).
+
+### Schritt D — RAG-Embedding-Modell & optionaler Reranker (automatisch)
+
+Für das lokale Hybrid-RAG ist **kein manueller Modell-Download** nötig:
+- **Embedding-Modell (`fastembed`):** Beim ersten `cli.py ingest` oder ersten RAG-Zugriff lädt `fastembed` das Modell `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (ONNX, 384 Dimensionen) automatisch nach `D:\Wintermute\rag\.cache\` herunter und läuft standardmässig auf der **CPU** (damit das LLM dauerhaft im 12-GB-VRAM bleibt).
+- **Optionaler Reranker:** Wenn in `app\config.yaml` `rag.rerank_enabled: true` aktiviert wird, lädt `fastembed` beim ersten Einsatz automatisch `BAAI/bge-reranker-v2-m3-int8` ebenfalls auf die CPU.
+- **Modellwechsel:** Falls du in `app\config.yaml` ein anderes `rag.embedding_model` einträgst, muss `rag.embedding_dim` zur Vektor-Dimension des neuen Modells passen (bei bestehender DB danach neu indexieren).
 
 ## 2. Schnellstart (1-Klick oder PowerShell)
 

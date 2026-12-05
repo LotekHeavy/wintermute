@@ -363,7 +363,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "search_local_rag",
-                    "description": "Search Marcel's local Hybrid RAG knowledge base (docs and saved web pages).",
+                    "description": "Search the user's local Hybrid RAG knowledge base (docs and saved web pages).",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -513,7 +513,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "fetch_rss_feeds",
-                    "description": "Fetch latest articles from Marcel's saved RSS/Atom feeds (or a specific named feed).",
+                    "description": "Fetch latest articles from the user's saved RSS/Atom feeds (or a specific named feed).",
                     "parameters": {
                         "type": "object",
                         "properties": {
