@@ -64,9 +64,9 @@ Für das lokale Hybrid-RAG ist **kein manueller Modell-Download** nötig:
 - Standard-Prompt steht in `D:\Wintermute\app\config.yaml` (`llm.system_prompt`).
 - Persönliche Daten/Präferenzen gehören in `D:\Wintermute\app\system_prompt.local.txt` — Vorlage: `D:\Wintermute\app\system_prompt.local.txt.example` einfach kopieren und anpassen. Die lokale Datei wird automatisch geladen und durch `.gitignore` (`*.local.txt`) von Git ausgeschlossen.
 
-## 4. Lokales RAG indexieren (CPU vs. `--gpu-embed`)
+## 4. Lokales RAG, Auto-Tagging & Ingest (CPU vs. `--gpu-embed`)
 
-Unterstützte Formate in `D:\Wintermute\docs\`: `.pdf`, `.docx`, `.html`, `.htm`, `.xml`, `.md`, `.txt`.
+Unterstützte Formate in `D:\Wintermute\docs\` (konfigurierbar über `rag.allowed_extensions` in `app\config.yaml`): `.pdf`, `.docx`, `.html`, `.htm`, `.xml`, `.md`, `.txt` sowie Code-/Config-Dateien (`.py`, `.ps1`, `.sh`, `.php`, `.js`, `.ts`, `.css`, `.sql`, `.yaml`, `.yml`, `.json`, `.gd`, `.c`, `.h`, `.cpp`, `.rs`, `.go`).
 
 - **Standard (CPU — unterbricht `llama-server.exe` nicht):**
   ```powershell
@@ -77,6 +77,10 @@ Unterstützte Formate in `D:\Wintermute\docs\`: `.pdf`, `.docx`, `.html`, `.htm`
   ```powershell
   .\.venv\Scripts\python.exe cli.py ingest --gpu-embed
   ```
+- **Web-, Archiv- & GitHub-Repo-Ingest:**
+  `/ingest-url [--ext .tar.gz] <url>` (bzw. `cli.py ingest-url <url> [--gpu-embed]`) lädt Dokumente, `.zip`/`.tar.gz`/`.tgz`-Archive oder komplette GitHub-Repositories herunter, entpackt sie mit Path-Traversal-Schutz und indexiert sie direkt ins lokale RAG.
+- **0-ms-Auto-Tagging & manuelle Tags:**
+  Beim Ingest werden automatisch Tags aus Ordnernamen, Dateiendungen, Domains/RSS-Quellen und `rag.tag_rules` (`app\config.yaml`) abgeleitet. Verwaltung im Chat über `/rag-tags`, `/rag-list [tag]`, `/rag-tag <id...> +<tag...>`, `/rag-retag` (Backfill ohne Re-Embedding) und `/rag-delete --tag <tag>`.
 
 ## 5. Interaktive CLI (`cli.py chat`) & Browser-Login
 
@@ -92,9 +96,28 @@ Unterstützte Formate in `D:\Wintermute\docs\`: `.pdf`, `.docx`, `.html`, `.htm`
   `/save-rag --depth 1 <url>`, `/ingest-url [--ext .tar.gz] <url>` (bzw. `cli.py ingest-url <url> [--gpu-embed]` zum Herunterladen, Entpacken & Indexieren beliebiger Dokumente/Archive), `/rag-list [tag]`, `/rag-tags`, `/rag-tag <id...> +<tag...>`, `/rag-retag`, `/rag-delete <id... | --tag <tag> | all>`, `/rag-refresh [-b] [id...]` (manueller Abruf per SHA-256-Diff).
 - **Relevanz-Filter & Optionales CPU-Reranking:** `rag.min_rrf_score` in `config.yaml` filtert schwache Treffer; optional `rag.rerank_enabled: true` (`BAAI/bge-reranker-v2-m3-int8` auf CPU).
 - **Chat-Verwaltung:** `/new`, `/chats` (`/list`), `/load <nr|id>`, `/save [titel]`, `/delete <nr...|all>`, Auto-Save beim `/exit`.
-- **Hintergrund-Job (max. 1 aktiv):** `/bg <prompt>` (speichert Ergebnis unter `/chats`), `/bg-ingest <url>` (CPU-Ingest im Hintergrund), `/jobs`, `/job-cancel`.
+- **Hintergrund-Job (max. 1 aktiv):** `/bg <prompt>` (speichert Ergebnis unter `/chats`), `/bg-ingest <url>` (CPU-Ingest im Hintergrund), `/jobs`, `/job-open [id]`, `/job-cancel`.
 - **Steuerung:** `/think`, `/fast`, `/auto`, `/temp <0.0-2.0|auto>`, `/show-think`, `/rag`, `/file <pfad>`, `/copy [code]`, `/stats`, `/mcp`, `/mcp-call`, `/help`.
-- **Modulare Skills (`/skills`, `/skill`):** Eingebaute Skills unter `D:\Wintermute\app\skills\` (`code_review`, `security_audit`, `powershell_win11`, `technical_writer`) sowie eigene lokale Skills unter `D:\Wintermute\data\skills\` (git-ignoriert, überschreiben gleichnamige Builtins). Nutzung einmalig per `/skill <name> <prompt>` oder optional dauerhaft per `/skill on <name>` / `/skill off <name|all>` (`/skill show <name>`, `/skill reload`).
+
+### Modulare Skills (`/skills`, `/skill`)
+
+- **Eingebaute Skills (`D:\Wintermute\app\skills\`):** `code_review`, `security_audit`, `powershell_win11`, `technical_writer`.
+- **Eigene lokale Skills (`D:\Wintermute\data\skills\`):** Git-ignoriert; eigene `.md`-Dateien überschreiben gleichnamige Builtins automatisch.
+- **Nutzung:**
+  - `/skills` (oder `cli.py skills`) — alle Skills inkl. Status (`ON`/`OFF`) und geschätzter Tokens anzeigen
+  - `/skill <name> <prompt>` — **One-Shot**: Skill nur für diesen einen Turn laden
+  - `/skill on <name>` / `/skill off <name|all>` — optional dauerhaft aktivieren/deaktivieren (Status in `D:\Wintermute\data\skills_state.json`)
+  - `/skill show <name>` / `/skill reload` — Inhalt prüfen bzw. Dateien live neu laden
+
+Beispiel für einen eigenen Skill (`D:\Wintermute\data\skills\mein_skill.md`):
+
+```markdown
+---
+name: mein_skill
+description: Kurze Beschreibung für /skills
+---
+Konkrete Anweisungen und Prüfregeln für das Modell...
+```
 
 ## 6. VS Code Proxy (`8081`) & Remote API/MCP (`8082`)
 
@@ -106,7 +129,26 @@ Unterstützte Formate in `D:\Wintermute\docs\`: `.pdf`, `.docx`, `.html`, `.htm`
 - **VS Code (Continue / Cline):** `http://127.0.0.1:8081/v1` mit `wintermute-auto`, `wintermute-fast`, `wintermute-think` (Beispiele unter `D:\Wintermute\app\examples\`).
 - **Remote API & MCP (`8082`):** Bearer-geschützt (`API_BEARER_TOKEN` in `.env`). Für den Zugriff vom Hetzner-Server **niemals** unverschlüsseltes HTTP direkt freigeben — nur per **WireGuard / Tailscale VPN** oder **TLS-Reverse-Proxy mit strikter Hetzner-IP-Whitelist**.
 
-## 7. GitHub-Anbindung
+## 7. Konfigurations- & Beispiel-Dateien
+
+| Datei / Vorlage | Zweck | Ziel / Hinweis |
+|---|---|---|
+| `app/.env.example` | Pfade, Ports, `API_BEARER_TOKEN` | Wird durch `setup_venv.ps1` nach `app/.env` kopiert (git-ignoriert) |
+| `app/system_prompt.local.txt.example` | Persönlicher System-Prompt-Override | Nach `app/system_prompt.local.txt` kopieren (git-ignoriert) |
+| `app/config.yaml` | Modell-Routing, RAG, `tag_rules`, Sandbox, MCP | Versioniert im Repo |
+| `app/examples/rss_feeds.example.json` | Beispiel-RSS-Feeds | Nach `data/rss_feeds.json` kopieren oder per `/rss-add` |
+| `app/examples/mcp_servers.example.yaml` | Externe MCP-Server-Vorlage | In `app/config.yaml` unter `mcp_servers:` übernehmen |
+| `app/examples/continue_config.yaml` | Continue-IDE-Konfiguration | Proxy-Anbindung an `127.0.0.1:8081/v1` |
+| `app/examples/api_examples.ps1` | PowerShell-Beispiele | Aufrufe gegen Remote-API/MCP (`8082`) |
+
+## 8. Tests ausführen
+
+```powershell
+cd D:\Wintermute\app
+.\.venv\Scripts\python.exe -m pytest tests -v
+```
+
+## 9. GitHub-Anbindung
 
 ```powershell
 cd D:\Wintermute
@@ -116,4 +158,4 @@ git commit -m "Update Wintermute"
 git push origin main
 ```
 
-`.gitignore` schliesst `.env`, `*.local.txt`, Tokens, `*.gguf`, `/llama.cpp/`, `/models/`, `.venv/`, `/rag/`, `/data/`, `/docs/` und `/logs/` strikt aus.
+`.gitignore` schliesst `.env`, `*.local.txt`, Tokens, `*.gguf`, `/llama.cpp/`, `/models/`, `.venv/`, `/rag/`, `/data/`, `/docs/`, `/workspace/` und `/logs/` strikt aus.
