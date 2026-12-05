@@ -80,7 +80,7 @@ Unterstützte Formate in `D:\Wintermute\docs\`: `.pdf`, `.docx`, `.html`, `.htm`
 
 ## 5. Interaktive CLI (`cli.py chat`) & Browser-Login
 
-- **Autonome Tools (`/tools`):** Read-Only-Tools (`get_system_metrics`, `get_weather`, `fetch_rss_feeds`, `search_local_rag`, `web_search`, `fetch_webpage`, `ingest_web_resources`, `python_calc`, `call_external_mcp`) werden bei Bedarf automatisch genutzt (keine Shell-Ausführung). `read_local_file` / `list_local_dir` sind aus Sicherheitsgründen standardmässig deaktiviert (`agent.allow_local_fs_tools: false` in `app/config.yaml`) und bei Aktivierung strikt auf den isolierten Sandbox-Ordner `D:\Wintermute\workspace\` beschränkt.
+- **Autonome Tools (`/tools`):** Read-Only-Tools (`get_system_metrics`, `get_weather`, `fetch_rss_feeds`, `search_local_rag`, `web_search`, `fetch_webpage`, `ingest_web_resources`, `python_calc`, `call_external_mcp`) werden bei Bedarf automatisch genutzt (keine Shell-Ausführung). `read_local_file` / `list_local_dir` sind Read-Only und strikt auf den isolierten Sandbox-Ordner `D:\Wintermute\workspace\` beschränkt (`agent.allow_local_fs_tools: true` in `app/config.yaml`, zum Deaktivieren auf `false` setzen).
 - **Laufzeit-Kontext & RSS-Feeds:** Aktuelle lokale Uhrzeit/Datum/Zeitzone (CH) wird automatisch mitgegeben; RSS/Atom-Feeds über `/rss-add <name> <url>`, `/rss-list`, `/rss-delete`, `/rss` verwalten (oder `D:\Wintermute\app\examples\rss_feeds.example.json` nach `D:\Wintermute\data\rss_feeds.json` kopieren) und im Chat direkt abfragen.
 - **Smart-Web (`/web [on|off|auto]`):** Standardmässig `auto` (0-ms-Heuristik).
 - **Eingeloggte & SPA-Webseiten:**

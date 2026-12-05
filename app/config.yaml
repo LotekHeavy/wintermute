@@ -37,7 +37,7 @@ agent:
   enable_tools: true
   max_tool_rounds: 4
   auto_compact_threshold: 0.75
-  allow_local_fs_tools: false
+  allow_local_fs_tools: true
   sandbox_dir: workspace
 
 rag:
