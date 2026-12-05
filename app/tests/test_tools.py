@@ -12,11 +12,16 @@ from wintermute.config import Settings, YAMLConfig, ensure_directories
 from wintermute.core import WintermuteCore
 from wintermute.tools.local_tools import (
     ToolRegistry,
+    delete_sandbox_path,
+    edit_sandbox_file,
     fetch_weather,
     get_system_metrics,
     list_local_dir,
+    mkdir_sandbox_dir,
     python_calc,
     read_local_file,
+    rename_sandbox_path,
+    write_sandbox_file,
 )
 from wintermute.tools.rss import RSSFeedManager, parse_feed_xml
 from wintermute.tools.web_search import FetchedPage, _validate_http_url
@@ -324,3 +329,105 @@ async def test_local_fs_tools_disabled_by_default_and_jailed_to_sandbox(
     settings.yaml_config.agent.sandbox_dir = "app"
     with pytest.raises(ValueError):
         _ = settings.sandbox_dir
+
+
+@pytest.mark.asyncio
+async def test_sandbox_crud_and_symlink_blocking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    settings = Settings(
+        wintermute_root=tmp_path,
+        wintermute_config_path=tmp_path / "app" / "config.yaml",
+        yaml_config=YAMLConfig(),
+    )
+    ensure_directories(settings)
+    core = WintermuteCore(settings=settings)
+    registry = ToolRegistry(core)
+
+    # Disabled by default -> CRUD tools hidden and blocked
+    disabled_names = {t["function"]["name"] for t in registry.openai_tools()}
+    for tool in (
+        "write_sandbox_file",
+        "edit_sandbox_file",
+        "mkdir_sandbox_dir",
+        "rename_sandbox_path",
+        "delete_sandbox_path",
+    ):
+        assert tool not in disabled_names
+        res = json.loads(await registry.execute(tool, {"path": "x"}))
+        assert "error" in res
+
+    # Enable sandbox FS tools
+    settings.yaml_config.agent.allow_local_fs_tools = True
+    enabled_names = {t["function"]["name"] for t in registry.openai_tools()}
+    for tool in (
+        "write_sandbox_file",
+        "edit_sandbox_file",
+        "mkdir_sandbox_dir",
+        "rename_sandbox_path",
+        "delete_sandbox_path",
+    ):
+        assert tool in enabled_names
+
+    # mkdir + write + edit + rename + list + delete
+    mk = json.loads(await registry.execute("mkdir_sandbox_dir", {"path": "hello"}))
+    assert mk["ok"] is True
+    assert mk["path"] == "hello"
+
+    wr = json.loads(
+        await registry.execute(
+            "write_sandbox_file",
+            {"path": "hello/note.txt", "content": "alpha beta"},
+        )
+    )
+    assert wr["ok"] is True
+
+    ed = json.loads(
+        await registry.execute(
+            "edit_sandbox_file",
+            {"path": "hello/note.txt", "old_text": "beta", "new_text": "gamma"},
+        )
+    )
+    assert ed["replacements"] == 1
+    assert read_local_file(settings.sandbox_dir, "hello/note.txt") == "alpha gamma"
+
+    rn = json.loads(
+        await registry.execute(
+            "rename_sandbox_path",
+            {"src": "hello/note.txt", "dst": "hello/renamed.txt"},
+        )
+    )
+    assert rn["to"] == "hello/renamed.txt"
+    assert list_local_dir(settings.sandbox_dir, "hello") == ["renamed.txt"]
+
+    dl_file = json.loads(
+        await registry.execute("delete_sandbox_path", {"path": "hello/renamed.txt"})
+    )
+    assert dl_file["deleted"] == "hello/renamed.txt"
+    dl_dir = json.loads(
+        await registry.execute("delete_sandbox_path", {"path": "hello"})
+    )
+    assert dl_dir["deleted"] == "hello"
+
+    # Drive letters, ADS, traversal, and root deletion must all fail
+    for bad_path in ("../app/x.txt", r"C:\Windows\win.ini", "note.txt:ads", "."):
+        err = json.loads(
+            await registry.execute(
+                "write_sandbox_file", {"path": bad_path, "content": "nope"}
+            )
+        )
+        assert "error" in err
+
+    # Symlink / junction guard blocks access even if a symlink exists in workspace
+    link_target = settings.sandbox_dir / "link_dir"
+    link_target.mkdir()
+    monkeypatch.setattr(
+        "wintermute.tools.local_tools._is_reparse_or_symlink",
+        lambda p: p.name == "link_dir",
+    )
+    with pytest.raises(PermissionError):
+        read_local_file(settings.sandbox_dir, "link_dir/secret.txt")
+    with pytest.raises(PermissionError):
+        delete_sandbox_path(settings.sandbox_dir, "link_dir", recursive=True)
