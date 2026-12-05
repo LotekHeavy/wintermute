@@ -252,6 +252,18 @@ class Settings(BaseSettings):
         return self.wintermute_root / "logs"
 
     @property
+    def builtin_skills_dir(self) -> Path:
+        return self.app_dir / "skills"
+
+    @property
+    def local_skills_dir(self) -> Path:
+        return self.data_dir / "skills"
+
+    @property
+    def skills_state_path(self) -> Path:
+        return self.data_dir / "skills_state.json"
+
+    @property
     def sandbox_dir(self) -> Path:
         """Isolated sandbox directory for local FS tools; blocks reserved Wintermute dirs."""
         raw = (self.yaml_config.agent.sandbox_dir or "workspace").strip()
@@ -319,6 +331,7 @@ def ensure_directories(settings: Settings) -> None:
         settings.browser_profile_dir,
         settings.playwright_browsers_dir,
         settings.logs_dir,
+        settings.local_skills_dir,
         settings.sandbox_dir,
     ):
         directory.mkdir(parents=True, exist_ok=True)

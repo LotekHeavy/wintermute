@@ -37,6 +37,8 @@ SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
     ("/rss-list", "List saved RSS/Atom feeds"),
     ("/rss-delete", "Delete a saved RSS feed (<name|nr>)"),
     ("/rss", "Fetch latest items from saved RSS feeds"),
+    ("/skills", "List available skills & active status"),
+    ("/skill", "Run one-shot or toggle skill (<name> <prompt> | on|off|show|reload)"),
     ("/file", "Attach local file to next prompt"),
     ("/copy", "Copy last reply or code block"),
     ("/stats", "Show system & RAG telemetry"),
@@ -67,6 +69,7 @@ SUB_COMPLETIONS: dict[str, tuple[str, ...]] = {
     "/delete": ("all",),
     "/rag-delete": ("all", "--tag"),
     "/rag-refresh": ("--browser", "all"),
+    "/skill": ("on", "off", "show", "reload"),
 }
 
 

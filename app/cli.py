@@ -212,6 +212,14 @@ def _render_stats_table(
         f"DB {rag_db_mb:.2f} MB (files={rag_stats.get('documents', 0)}, web={rag_stats.get('web_documents', 0)}, "
         f"chunks={rag_stats.get('chunks', 0)}) | Embed Cache {rag_cache_mb:.1f} MB | Saved Chats {chat_count}",
     )
+    all_skills = core.skills.list_skills()
+    active_skills = [sk for sk, is_on in all_skills if is_on]
+    if active_skills:
+        skill_tok = sum(sk.est_tokens for sk in active_skills)
+        skill_names = ", ".join(sk.name for sk in active_skills)
+        table.add_row("Skills", f"ON: {skill_names} (~{skill_tok} tok)")
+    else:
+        table.add_row("Skills", f"none active ({len(all_skills)} available)")
     if active_job is not None:
         table.add_row(
             "Background Job",
@@ -243,6 +251,10 @@ def _print_help() -> None:
     table.add_row("/rss-list", "List all saved RSS/Atom feeds")
     table.add_row("/rss-delete <name | nr>", "Remove a saved RSS/Atom feed")
     table.add_row("/rss [name] [limit]", "Fetch latest items from saved RSS feeds")
+    table.add_row("/skills", "List available Markdown skills and active status")
+    table.add_row("/skill <name> <prompt>", "Apply a skill one-shot for a single prompt")
+    table.add_row("/skill on|off <name|all>", "Persistently enable or disable a skill")
+    table.add_row("/skill show|reload [name]", "Inspect a skill or reload skill files")
     table.add_row("/file <path>", "Attach a local file to your next prompt")
     table.add_row("/copy [code]", "Copy last reply (or last code block) to clipboard")
     table.add_row("/stats", "Show context token estimate and RTX 5070 VRAM usage")
@@ -273,6 +285,7 @@ async def _run_streaming_turn(
     web_mode: WebMode | None = None,
     temperature: float | None = None,
     show_think: bool = False,
+    extra_skills: list[str] | None = None,
 ) -> tuple[str, StreamStats | None, PreparedTurn]:
     prepared, stream = await core.stream_chat(
         messages=messages,
@@ -281,6 +294,7 @@ async def _run_streaming_turn(
         use_web=use_web,
         web_mode=web_mode,
         temperature=temperature,
+        extra_skills=extra_skills,
     )
     eff_temp = temperature if temperature is not None else prepared.decision.temperature
     console.print(
@@ -421,6 +435,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
         if not prompt:
             continue
 
+        one_shot_skills: list[str] = []
         if prompt.startswith("/"):
             parts = prompt.split(maxsplit=1)
             cmd = parts[0].lower()
@@ -1152,8 +1167,101 @@ async def _chat_loop(core: WintermuteCore) -> None:
                 )
                 console.print("[dim]Added MCP result to conversation context.[/dim]")
                 continue
-            console.print(f"[red]Unknown command: {cmd} (type /help)[/red]")
-            continue
+            if cmd == "/skills":
+                skills_list = core.skills.list_skills()
+                if not skills_list:
+                    console.print("[yellow]No skills found.[/yellow]")
+                    continue
+                table = Table(title="Wintermute Skills")
+                table.add_column("Name", style="cyan")
+                table.add_column("Status", width=6)
+                table.add_column("Typ", style="dim", width=8)
+                table.add_column("~Tok", justify="right", width=6)
+                table.add_column("Beschreibung")
+                for sk, is_on in skills_list:
+                    status_str = "[green]ON[/green]" if is_on else "[dim]OFF[/dim]"
+                    table.add_row(
+                        sk.name,
+                        status_str,
+                        sk.source,
+                        str(sk.est_tokens),
+                        sk.description[:70],
+                    )
+                console.print(table)
+                continue
+            if cmd == "/skill":
+                if not arg:
+                    console.print(
+                        "[red]Usage: /skill <name> <prompt> | on <name> | off <name|all> | show <name> | reload[/red]"
+                    )
+                    continue
+                sub_parts = arg.split(maxsplit=1)
+                sub = sub_parts[0].lower()
+                rest = sub_parts[1].strip() if len(sub_parts) > 1 else ""
+                if sub == "reload":
+                    count = core.skills.reload()
+                    console.print(f"[green]Reloaded {count} skill(s).[/green]")
+                    continue
+                if sub == "on":
+                    if not rest:
+                        console.print("[red]Usage: /skill on <name>[/red]")
+                        continue
+                    try:
+                        sk = core.skills.enable(rest)
+                        console.print(
+                            f"[green]Skill '{sk.name}' enabled (~{sk.est_tokens} tok).[/green]"
+                        )
+                    except KeyError:
+                        console.print(f"[red]Unknown skill: {rest} (check /skills)[/red]")
+                    continue
+                if sub == "off":
+                    if not rest:
+                        console.print("[red]Usage: /skill off <name | all>[/red]")
+                        continue
+                    if rest.lower() == "all":
+                        disabled_n = core.skills.disable_all()
+                        console.print(f"[green]Disabled {disabled_n} active skill(s).[/green]")
+                    elif core.skills.disable(rest):
+                        console.print(f"[green]Skill '{rest}' disabled.[/green]")
+                    else:
+                        console.print(f"[yellow]Skill '{rest}' was not active.[/yellow]")
+                    continue
+                if sub == "show":
+                    if not rest:
+                        console.print("[red]Usage: /skill show <name>[/red]")
+                        continue
+                    sk = core.skills.get_skill(rest)
+                    if sk is None:
+                        console.print(f"[red]Unknown skill: {rest} (check /skills)[/red]")
+                        continue
+                    console.print(
+                        Panel(
+                            sk.content,
+                            title=f"Skill: {sk.name} ({sk.source}, ~{sk.est_tokens} tok)",
+                            border_style="cyan",
+                        )
+                    )
+                    continue
+                # One-shot mode: /skill <name> <prompt>
+                sk = core.skills.get_skill(sub)
+                if sk is None:
+                    console.print(
+                        f"[red]Unknown skill '{sub}'. Use /skills to list available skills.[/red]"
+                    )
+                    continue
+                if not rest:
+                    console.print(
+                        f"[red]Usage: /skill {sk.name} <prompt> (or /skill on {sk.name})[/red]"
+                    )
+                    continue
+                one_shot_skills = [sk.name]
+                prompt = rest
+                console.print(
+                    f"[dim]◈ SKILL ONE-SHOT :: {sk.name} (~{sk.est_tokens} tok)[/dim]"
+                )
+            else:
+                console.print(f"[red]Unknown command: {cmd} (type /help)[/red]")
+                continue
 
         if pending_files:
             full_prompt = "\n\n".join([*pending_files, prompt])
@@ -1228,6 +1336,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
                             on_status=_on_status,
                             on_content_delta=_on_content,
                             on_reasoning_delta=_on_reasoning,
+                            extra_skills=one_shot_skills or None,
                         )
                     except (asyncio.CancelledError, KeyboardInterrupt):
                         console.print("\n[yellow]Stream cancelled by user (Ctrl+C).[/yellow]")
@@ -1274,6 +1383,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
                     web_mode=web_mode,
                     temperature=temp_override,
                     show_think=show_think,
+                    extra_skills=one_shot_skills or None,
                 )
                 if prepared.web_results:
                     last_web_results = prepared.web_results
@@ -1627,6 +1737,32 @@ def status() -> None:
             f"tools={info.get('tool_count', 0)} ({info['url']})"
             if info["ok"]
             else str(info.get("error", "")),
+        )
+    console.print(table)
+
+
+@app.command("skills")
+def list_skills_cmd() -> None:
+    """List available Markdown skills and their active status."""
+    core = WintermuteCore()
+    skills_list = core.skills.list_skills()
+    if not skills_list:
+        console.print("[yellow]No skills found.[/yellow]")
+        return
+    table = Table(title="Wintermute Skills")
+    table.add_column("Name", style="cyan")
+    table.add_column("Status", width=6)
+    table.add_column("Typ", style="dim", width=8)
+    table.add_column("~Tok", justify="right", width=6)
+    table.add_column("Beschreibung")
+    for sk, is_on in skills_list:
+        status_str = "[green]ON[/green]" if is_on else "[dim]OFF[/dim]"
+        table.add_row(
+            sk.name,
+            status_str,
+            sk.source,
+            str(sk.est_tokens),
+            sk.description[:70],
         )
     console.print(table)
 

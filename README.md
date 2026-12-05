@@ -94,6 +94,7 @@ Unterstützte Formate in `D:\Wintermute\docs\`: `.pdf`, `.docx`, `.html`, `.htm`
 - **Chat-Verwaltung:** `/new`, `/chats` (`/list`), `/load <nr|id>`, `/save [titel]`, `/delete <nr...|all>`, Auto-Save beim `/exit`.
 - **Hintergrund-Job (max. 1 aktiv):** `/bg <prompt>` (speichert Ergebnis unter `/chats`), `/bg-ingest <url>` (CPU-Ingest im Hintergrund), `/jobs`, `/job-cancel`.
 - **Steuerung:** `/think`, `/fast`, `/auto`, `/temp <0.0-2.0|auto>`, `/show-think`, `/rag`, `/file <pfad>`, `/copy [code]`, `/stats`, `/mcp`, `/mcp-call`, `/help`.
+- **Modulare Skills (`/skills`, `/skill`):** Eingebaute Skills unter `D:\Wintermute\app\skills\` (`code_review`, `security_audit`, `powershell_win11`, `technical_writer`) sowie eigene lokale Skills unter `D:\Wintermute\data\skills\` (git-ignoriert, überschreiben gleichnamige Builtins). Nutzung einmalig per `/skill <name> <prompt>` oder optional dauerhaft per `/skill on <name>` / `/skill off <name|all>` (`/skill show <name>`, `/skill reload`).
 
 ## 6. VS Code Proxy (`8081`) & Remote API/MCP (`8082`)
 

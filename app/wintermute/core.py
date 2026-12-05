@@ -29,6 +29,7 @@ from wintermute.rag.web_ingest import WebIngestor, WebIngestResult
 from wintermute.router import ForceMode, HeuristicRouter, RouteDecision, WebMode, should_use_web
 from wintermute.sanitizer import sanitize_messages
 from wintermute.sessions import ChatSession, SessionManager
+from wintermute.skills import SkillManager
 from wintermute.tools.local_tools import ToolRegistry
 from wintermute.tools.rss import RSSFeedManager
 from wintermute.tools.web_search import WebSearchResult, search_web
@@ -112,6 +113,11 @@ class WintermuteCore:
         self.mcp_manager = ExternalMCPManager(self.settings.yaml_config.mcp_servers)
         self.sessions = SessionManager(self.settings.chats_dir)
         self.rss = RSSFeedManager(self.settings.data_dir / "rss_feeds.json")
+        self.skills = SkillManager(
+            builtin_dir=self.settings.builtin_skills_dir,
+            local_dir=self.settings.local_skills_dir,
+            state_file=self.settings.skills_state_path,
+        )
 
     async def prepare_turn(
         self,
@@ -122,6 +128,7 @@ class WintermuteCore:
         web_mode: WebMode | None = None,
         rag_top_k: int | None = None,
         on_status: Callable[[str], None] | None = None,
+        extra_skills: list[str] | None = None,
     ) -> PreparedTurn:
         """Sanitize history, route fast/think, and optionally inject RAG/Web context."""
         sanitized = sanitize_messages(messages)
@@ -176,6 +183,9 @@ class WintermuteCore:
         if base_prompt:
             sys_parts.append(base_prompt)
         sys_parts.append(runtime_line)
+        skills_block = self.skills.render_skills_prompt(extra_names=extra_skills)
+        if skills_block:
+            sys_parts.append(skills_block)
         if context_blocks:
             joined = "\n\n".join(context_blocks)
             sys_parts.append(
@@ -223,6 +233,7 @@ class WintermuteCore:
         rag_top_k: int | None = None,
         max_tokens: int | None = None,
         temperature: float | None = None,
+        extra_skills: list[str] | None = None,
     ) -> tuple[PreparedTurn, AsyncIterator[ChatChunk]]:
         """Prepare turn and return (PreparedTurn, async chunk stream)."""
         prepared = await self.prepare_turn(
@@ -232,6 +243,7 @@ class WintermuteCore:
             use_web=use_web,
             web_mode=web_mode,
             rag_top_k=rag_top_k,
+            extra_skills=extra_skills,
         )
         stream = self.llm.stream_chat(
             messages=prepared.messages,
@@ -485,6 +497,7 @@ class WintermuteCore:
         on_status: Callable[[str], None] | None = None,
         on_content_delta: Callable[[str], None] | None = None,
         on_reasoning_delta: Callable[[str], None] | None = None,
+        extra_skills: list[str] | None = None,
     ) -> AgentTurnResult:
         """Run a streaming, LLM-agnostic OpenAI tool-calling turn with plain-chat fallback."""
         prepared = await self.prepare_turn(
@@ -494,6 +507,7 @@ class WintermuteCore:
             use_web=use_web,
             web_mode=web_mode,
             on_status=on_status,
+            extra_skills=extra_skills,
         )
         agent_cfg = self.settings.yaml_config.agent
         tools_enabled = (
