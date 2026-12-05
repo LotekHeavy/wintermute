@@ -20,11 +20,13 @@ from wintermute.rag.db import (
     get_db_stats,
     list_documents,
     list_tags,
+    prune_rss_documents,
 )
 from wintermute.rag.embeddings import EmbeddingEngine
 from wintermute.rag.indexer import DocumentIndexer, IngestReport, retag_existing_documents
 from wintermute.rag.resource_ingest import ResourceIngestReport, WebResourceIngestor
 from wintermute.rag.retriever import HybridRetriever, RetrievedChunk, format_rag_context
+from wintermute.rag.rss_ingest import RSSIngestor, RSSSyncReport
 from wintermute.rag.web_ingest import WebIngestor, WebIngestResult
 from wintermute.router import ForceMode, HeuristicRouter, RouteDecision, WebMode, should_use_web
 from wintermute.sanitizer import sanitize_messages
@@ -113,6 +115,7 @@ class WintermuteCore:
         self.mcp_manager = ExternalMCPManager(self.settings.yaml_config.mcp_servers)
         self.sessions = SessionManager(self.settings.chats_dir)
         self.rss = RSSFeedManager(self.settings.data_dir / "rss_feeds.json")
+        self.rss_ingestor = RSSIngestor(self.settings, self.embedder, self.rss)
         self.skills = SkillManager(
             builtin_dir=self.settings.builtin_skills_dir,
             local_dir=self.settings.local_skills_dir,
@@ -176,7 +179,7 @@ class WintermuteCore:
             feed_names = ", ".join(f["name"] for f in saved_feeds)
             runtime_line += (
                 f" Saved RSS feeds: {feed_names}. "
-                "Prefer fetch_rss_feeds when asked for news from these sources."
+                "Prefer fetch_rss_feeds for breaking/live items or search_local_rag(tag='rss') for synced feed history."
             )
         sys_parts: list[str] = []
         base_prompt = self.settings.effective_system_prompt
@@ -340,6 +343,18 @@ class WintermuteCore:
     def retag_rag_documents(self) -> dict[str, int]:
         """Re-apply automatic tagging rules to all existing RAG documents."""
         return retag_existing_documents(self.settings)
+
+    async def sync_rss_to_rag(
+        self, feed_name: str | None = None, limit_per_feed: int = 30
+    ) -> RSSSyncReport:
+        """Fetch saved RSS/Atom feeds and index new items into local RAG."""
+        return await self.rss_ingestor.sync_feeds(
+            feed_name=feed_name, limit_per_feed=limit_per_feed
+        )
+
+    def prune_rss_rag(self, keep_days: int) -> list[int]:
+        """Delete synced RSS items older than keep_days from local RAG."""
+        return prune_rss_documents(self.settings.rag_db_path, keep_days)
 
     async def refresh_web_rag(
         self, doc_ids: list[int] | None = None, use_browser: bool = False

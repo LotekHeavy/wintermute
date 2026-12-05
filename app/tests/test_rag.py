@@ -12,8 +12,10 @@ from wintermute.rag.db import (
     add_tags_to_documents,
     delete_documents_by_ids,
     delete_documents_by_tag,
+    get_db_stats,
     list_documents,
     list_tags,
+    prune_rss_documents,
 )
 from wintermute.rag.indexer import (
     DocumentIndexer,
@@ -22,8 +24,10 @@ from wintermute.rag.indexer import (
     retag_existing_documents,
 )
 from wintermute.rag.retriever import HybridRetriever
+from wintermute.rag.rss_ingest import RSSIngestor
 from wintermute.rag.tagger import derive_tags
 from wintermute.rag.web_ingest import WebIngestor
+from wintermute.tools.rss import RSSFeedManager
 from wintermute.tools.web_search import FetchedPage, extract_internal_links
 
 
@@ -273,3 +277,74 @@ def test_rag_tagging_filter_manual_add_and_delete(tmp_path: Path) -> None:
     deleted = delete_documents_by_tag(settings.rag_db_path, "favorit")
     assert deleted == [sec_id]
     assert len(list_documents(settings.rag_db_path)) == 1
+
+
+@pytest.mark.asyncio
+async def test_rss_ingestor_sync_deduplicates_tags_and_prunes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = Settings(
+        wintermute_root=tmp_path,
+        wintermute_config_path=tmp_path / "app" / "config.yaml",
+        yaml_config=YAMLConfig(),
+    )
+    ensure_directories(settings)
+    rss_mgr = RSSFeedManager(settings.data_dir / "rss_feeds.json")
+    rss_mgr.add_feed("srf-news", "https://www.srf.ch/news/bnf/rss/1646")
+
+    async def _fake_fetch_saved(feed_name=None, limit=30):
+        return {
+            "ok": True,
+            "feeds": [
+                {
+                    "name": "srf-news",
+                    "url": "https://www.srf.ch/news/bnf/rss/1646",
+                    "items": [
+                        {
+                            "title": "Bundesrat entscheidet über Energie",
+                            "link": "https://www.srf.ch/news/1",
+                            "published": "2026-12-05",
+                            "summary": "Schweiz Politik Update.",
+                        },
+                        {
+                            "title": "Kritische CVE-2026 Sicherheitslücke",
+                            "link": "https://www.srf.ch/news/2",
+                            "published": "2026-12-05",
+                            "summary": "Exploit im Umlauf.",
+                        },
+                    ],
+                }
+            ],
+            "errors": [],
+        }
+
+    monkeypatch.setattr(rss_mgr, "fetch_saved", _fake_fetch_saved)
+    embedder = _FakeEmbedder()
+    ingestor = RSSIngestor(settings, embedder, rss_mgr)  # type: ignore[arg-type]
+
+    rep1 = await ingestor.sync_feeds()
+    assert rep1.feeds_checked == 1
+    assert rep1.items_added == 2
+    assert rep1.items_skipped == 0
+    assert rep1.chunks_added >= 2
+
+    # Second sync deduplicates unchanged items
+    rep2 = await ingestor.sync_feeds()
+    assert rep2.items_added == 0
+    assert rep2.items_skipped == 2
+
+    stats = get_db_stats(settings.rag_db_path)
+    assert stats["rss_documents"] == 2
+
+    retriever = HybridRetriever(settings, embedder)  # type: ignore[arg-type]
+    rss_hits = retriever.search("Bundesrat Energie", top_k=5, tag="rss")
+    assert len(rss_hits) >= 1
+    assert any("Bundesrat" in h.content for h in rss_hits)
+
+    sec_hits = retriever.search("Sicherheitslücke Exploit", top_k=5, tag="security")
+    assert len(sec_hits) == 1
+
+    # Prune with keep_days=0 deletes all RSS documents
+    pruned = prune_rss_documents(settings.rag_db_path, keep_days=0)
+    assert len(pruned) == 2
+    assert get_db_stats(settings.rag_db_path)["rss_documents"] == 0

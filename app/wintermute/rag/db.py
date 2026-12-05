@@ -100,6 +100,7 @@ def get_db_stats(db_path: Path) -> dict[str, Any]:
             "db_path": str(db_path),
             "documents": 0,
             "web_documents": 0,
+            "rss_documents": 0,
             "chunks": 0,
             "size_bytes": 0,
         }
@@ -111,12 +112,16 @@ def get_db_stats(db_path: Path) -> dict[str, Any]:
         web_count = conn.execute(
             "SELECT COUNT(*) AS c FROM documents WHERE source_type = 'web'"
         ).fetchone()["c"]
+        rss_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM documents WHERE source_type = 'rss'"
+        ).fetchone()["c"]
         chunks_count = conn.execute("SELECT COUNT(*) AS c FROM chunks").fetchone()["c"]
         return {
             "exists": True,
             "db_path": str(db_path),
             "documents": int(docs_count),
             "web_documents": int(web_count),
+            "rss_documents": int(rss_count),
             "chunks": int(chunks_count),
             "size_bytes": db_path.stat().st_size,
         }
@@ -126,6 +131,7 @@ def get_db_stats(db_path: Path) -> dict[str, Any]:
             "db_path": str(db_path),
             "documents": 0,
             "web_documents": 0,
+            "rss_documents": 0,
             "chunks": 0,
             "size_bytes": db_path.stat().st_size,
         }
@@ -237,6 +243,37 @@ def add_tags_to_documents(
                 updated.append({"id": int(did), "tags": merged})
         conn.commit()
         return updated
+    finally:
+        conn.close()
+
+
+def prune_rss_documents(db_path: Path, keep_days: int) -> list[int]:
+    """Delete RSS documents older than keep_days (or all if keep_days <= 0)."""
+    if not db_path.exists():
+        return []
+    from datetime import datetime, timedelta, timezone
+
+    conn = connect_rag_db(db_path)
+    deleted: list[int] = []
+    try:
+        if keep_days <= 0:
+            rows = conn.execute(
+                "SELECT id FROM documents WHERE source_type = 'rss'"
+            ).fetchall()
+        else:
+            cutoff_iso = (
+                datetime.now(timezone.utc) - timedelta(days=keep_days)
+            ).isoformat()
+            rows = conn.execute(
+                "SELECT id FROM documents WHERE source_type = 'rss' AND indexed_at < ?",
+                (cutoff_iso,),
+            ).fetchall()
+        for row in rows:
+            did = int(row["id"])
+            delete_document_and_chunks(conn, did)
+            deleted.append(did)
+        conn.commit()
+        return deleted
     finally:
         conn.close()
 

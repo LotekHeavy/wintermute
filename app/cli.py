@@ -210,7 +210,8 @@ def _render_stats_table(
     table.add_row(
         "RAG & Memory",
         f"DB {rag_db_mb:.2f} MB (files={rag_stats.get('documents', 0)}, web={rag_stats.get('web_documents', 0)}, "
-        f"chunks={rag_stats.get('chunks', 0)}) | Embed Cache {rag_cache_mb:.1f} MB | Saved Chats {chat_count}",
+        f"rss={rag_stats.get('rss_documents', 0)}, chunks={rag_stats.get('chunks', 0)}) | "
+        f"Embed Cache {rag_cache_mb:.1f} MB | Saved Chats {chat_count}",
     )
     all_skills = core.skills.list_skills()
     active_skills = [sk for sk, is_on in all_skills if is_on]
@@ -251,6 +252,8 @@ def _print_help() -> None:
     table.add_row("/rss-list", "List all saved RSS/Atom feeds")
     table.add_row("/rss-delete <name | nr>", "Remove a saved RSS/Atom feed")
     table.add_row("/rss [name] [limit]", "Fetch latest items from saved RSS feeds")
+    table.add_row("/rss-sync [name] [limit]", "Sync saved RSS feeds into local RAG (CPU, deduplicated)")
+    table.add_row("/rss-prune <days>", "Delete synced RSS entries older than N days (0=all)")
     table.add_row("/skills", "List available Markdown skills and active status")
     table.add_row("/skill <name> <prompt>", "Apply a skill one-shot for a single prompt")
     table.add_row("/skill on|off <name|all>", "Persistently enable or disable a skill")
@@ -1066,6 +1069,32 @@ async def _chat_loop(core: WintermuteCore) -> None:
                 for err in res.get("errors", []):
                     console.print(f"[yellow]  Warning: {err}[/yellow]")
                 continue
+            if cmd == "/rss-sync":
+                tokens = arg.split() if arg else []
+                feed_filter: str | None = None
+                limit = 30
+                for tok in tokens:
+                    if tok.isdigit():
+                        limit = max(1, min(100, int(tok)))
+                    elif feed_filter is None:
+                        feed_filter = tok
+                console.print("[deck.accent]◈ RSS -> RAG :: syncing feeds on CPU...[/deck.accent]")
+                rep = await core.sync_rss_to_rag(feed_name=feed_filter, limit_per_feed=limit)
+                console.print(
+                    f"[green]RSS Sync complete:[/green] feeds={rep.feeds_checked}, "
+                    f"added={rep.items_added}, skipped={rep.items_skipped}, chunks={rep.chunks_added}"
+                )
+                for err in rep.errors:
+                    console.print(f"[yellow]  Warning: {err}[/yellow]")
+                continue
+            if cmd == "/rss-prune":
+                if not arg or not arg.strip().lstrip("-").isdigit():
+                    console.print("[red]Usage: /rss-prune <days> (use 0 to remove all RSS entries)[/red]")
+                    continue
+                days = int(arg.strip())
+                deleted = core.prune_rss_rag(days)
+                console.print(f"[green]Pruned {len(deleted)} RSS entry/entries from RAG.[/green]")
+                continue
             if cmd == "/ingest-url":
                 if not arg:
                     console.print(
@@ -1731,7 +1760,7 @@ def status() -> None:
     table.add_row(
         "Local RAG (sqlite-vec)",
         "[green]READY[/green]" if rag["exists"] else "[yellow]EMPTY[/yellow]",
-        f"files={rag['documents']}, web={rag['web_documents']}, chunks={rag['chunks']}",
+        f"files={rag['documents']}, web={rag['web_documents']}, rss={rag.get('rss_documents', 0)}, chunks={rag['chunks']}",
     )
 
     for name, info in data["mcp"].items():
@@ -1769,6 +1798,34 @@ def list_skills_cmd() -> None:
             sk.description[:70],
         )
     console.print(table)
+
+
+@app.command("rss-sync")
+def rss_sync_cmd(
+    feed_name: Annotated[
+        Optional[str], typer.Argument(help="Optional saved feed name filter")
+    ] = None,
+    limit: Annotated[int, typer.Option("--limit", "-l", help="Items per feed")] = 30,
+) -> None:
+    """Fetch saved RSS/Atom feeds and index new items into local RAG."""
+    core = WintermuteCore()
+    rep = asyncio.run(core.sync_rss_to_rag(feed_name=feed_name, limit_per_feed=limit))
+    console.print(
+        f"[green]RSS Sync complete:[/green] feeds={rep.feeds_checked}, "
+        f"added={rep.items_added}, skipped={rep.items_skipped}, chunks={rep.chunks_added}"
+    )
+    for err in rep.errors:
+        console.print(f"[yellow]Warning: {err}[/yellow]")
+
+
+@app.command("rss-prune")
+def rss_prune_cmd(
+    days: Annotated[int, typer.Argument(help="Delete RSS entries older than N days (0=all)")],
+) -> None:
+    """Delete synced RSS entries older than N days from local RAG."""
+    core = WintermuteCore()
+    deleted = core.prune_rss_rag(days)
+    console.print(f"[green]Pruned {len(deleted)} RSS entry/entries from RAG.[/green]")
 
 
 if __name__ == "__main__":
