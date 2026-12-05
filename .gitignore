@@ -1,12 +1,16 @@
 # Secrets & Environment
 .env
 **/.env
+web/.env
 *.key
 *.pem
+*.crt
+web/certs/
 *token*
 *.local.txt
 app/system_prompt.local.txt
 !.env.example
+!web/.env.example
 
 # Binaries, Models & Runtime Data
 /llama.cpp/
@@ -27,6 +31,7 @@ app/system_prompt.local.txt
 # Python & Virtual Environments
 .venv/
 app/.venv/
+web/.venv/
 **/__pycache__/
 *.py[cod]
 *$py.class

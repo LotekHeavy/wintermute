@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="de" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Wintermute :: Web-Chat</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div id="sidebarBackdrop" class="sidebar-backdrop"></div>
+
+  <div class="app-shell">
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-top">
+        <div class="sidebar-brand">
+          <span>Wintermute</span>
+          <button id="saveNowBtn" class="icon-btn" type="button" title="Chat speichern">💾</button>
+        </div>
+        <button id="newChatBtn" class="new-chat-btn" type="button">+ Neuer Chat</button>
+        <input id="sessionSearch" class="search-input" type="search" placeholder="Chats durchsuchen...">
+      </div>
+
+      <div id="sessionList" class="session-list"></div>
+
+      <div class="sidebar-footer">
+        <div class="health-row">
+          <span id="healthDot" class="status-dot"></span>
+          <span id="healthText" class="muted">Prüfe Verbindung...</span>
+        </div>
+        <div class="footer-controls">
+          <button id="themeBtn" class="icon-btn" type="button">Theme</button>
+          <button id="logoutBtn" class="icon-btn danger" type="button">Abmelden</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="chat-main">
+      <header class="chat-header">
+        <div class="header-left">
+          <button id="mobileMenuBtn" class="icon-btn mobile-menu-btn" type="button">☰</button>
+          <span id="chatTitle" class="chat-header-title">Neuer Chat</span>
+        </div>
+        <div id="headerPills" class="header-pills"></div>
+      </header>
+
+      <div id="offlineBanner" class="offline-banner" hidden>
+        <span id="offlineBannerText">Heim-PC / Wintermute nicht erreichbar.</span>
+        <button id="retryHealthBtn" class="retry-btn" type="button">Neu prüfen</button>
+      </div>
+
+      <section id="messagesWrap" class="messages-wrap">
+        <div id="messagesInner" class="messages-inner"></div>
+      </section>
+
+      <footer class="composer-wrap">
+        <div class="composer-card">
+          <div class="params-bar">
+            <label class="param-group" title="Thinking / Reasoning Modus">
+              <span>Thinking:</span>
+              <select id="modeSelect">
+                <option value="auto">Auto</option>
+                <option value="fast">Fast</option>
+                <option value="think">Think</option>
+              </select>
+            </label>
+
+            <label class="param-group" title="Temperatur (Default = Router-Wert)">
+              <span>Temp:</span>
+              <input id="tempSlider" type="range" min="0" max="1.5" step="0.05" value="0.2">
+              <span id="tempVal">Auto</span>
+              <button id="tempResetBtn" class="icon-btn" type="button" title="Router-Default">↺</button>
+            </label>
+
+            <label class="param-group" title="Maximale Antwort-Tokens">
+              <span>Max:</span>
+              <select id="maxTokensSelect">
+                <option value="1024">1024</option>
+                <option value="2048">2048</option>
+                <option value="4096" selected>4096</option>
+                <option value="8192">8192</option>
+              </select>
+            </label>
+
+            <button id="ragToggle" class="toggle-chip" type="button">RAG: Aus</button>
+
+            <label class="param-group" title="Web-Suche">
+              <span>Web:</span>
+              <select id="webModeSelect">
+                <option value="off">Aus</option>
+                <option value="auto">Auto</option>
+                <option value="on">Ein</option>
+              </select>
+            </label>
+
+            <button id="toolsToggle" class="toggle-chip active" type="button">Tools: Ein</button>
+          </div>
+
+          <div class="input-row">
+            <textarea
+              id="promptInput"
+              rows="1"
+              placeholder="Nachricht an Wintermute... (Enter = Senden, Shift+Enter = Umbruch)"
+            ></textarea>
+            <button id="sendBtn" class="send-btn" type="button">Senden</button>
+          </div>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

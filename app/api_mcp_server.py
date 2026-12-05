@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
@@ -18,8 +19,9 @@ from pydantic import BaseModel, Field
 
 from wintermute.client import LLMServerUnavailableError
 from wintermute.config import get_settings
-from wintermute.core import WintermuteCore
-from wintermute.router import ForceMode
+from wintermute.core import AgentTurnResult, ToolEvent, WintermuteCore
+from wintermute.router import ForceMode, WebMode
+from wintermute.tools.local_tools import ToolRegistry
 
 _DEFAULT_TOKEN = "CHANGE_ME_GENERATE_A_LONG_RANDOM_SECRET"
 
@@ -199,8 +201,23 @@ class RemoteChatRequest(BaseModel):
     mode: ForceMode = "auto"
     use_rag: bool = False
     use_web: bool = False
+    web_mode: WebMode | None = None
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, ge=64, le=16384)
+    enable_tools: bool | None = None
+    session_id: str | None = None
+    save_session: bool = False
     stream: bool = True
-    max_tokens: int | None = None
+
+
+class SaveSessionRequest(BaseModel):
+    messages: list[dict[str, Any]]
+    session_id: str | None = None
+    title: str | None = None
+
+
+class RenameSessionRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=120)
 
 
 class RAGQueryRequest(BaseModel):
@@ -224,51 +241,335 @@ async def health() -> dict[str, Any]:
     return await core.health_status()
 
 
+def _serialize_sources(result: AgentTurnResult) -> dict[str, list[dict[str, Any]]]:
+    rag_sources = [
+        {
+            "title": ch.title,
+            "source": ch.url or ch.source_path,
+            "score": round(ch.score, 4),
+        }
+        for ch in result.prepared.rag_chunks
+    ]
+    web_sources = [
+        {
+            "title": w.title,
+            "url": w.url,
+        }
+        for w in result.web_results
+    ]
+    return {"rag": rag_sources, "web": web_sources}
+
+
 @app.post("/api/chat", dependencies=[Depends(_verify_bearer)])
 async def api_chat(body: RemoteChatRequest, request: Request) -> Any:
     core = WintermuteCore()
+    resolved_web_mode: WebMode = (
+        body.web_mode if body.web_mode is not None else ("on" if body.use_web else "off")
+    )
+    compacted_messages, _ = await core.compact_history_if_needed(body.messages)
+
     if not body.stream:
         try:
-            prepared, content, _, stats = await core.chat(
-                messages=body.messages,
+            result = await core.run_agent_turn(
+                messages=compacted_messages,
                 force_mode=body.mode,
                 use_rag=body.use_rag,
                 use_web=body.use_web,
+                web_mode=resolved_web_mode,
+                temperature=body.temperature,
                 max_tokens=body.max_tokens,
+                enable_tools=body.enable_tools,
             )
-            return {
-                "reply": content,
-                "mode": prepared.decision.mode,
-                "reason": prepared.decision.reason,
-                "ttft_ms": stats.ttft_ms,
-                "tokens_per_second": round(stats.tokens_per_second, 2),
+            effective_temp = (
+                body.temperature
+                if body.temperature is not None
+                else result.prepared.decision.temperature
+            )
+            payload: dict[str, Any] = {
+                "reply": result.content,
+                "reasoning": result.reasoning,
+                "mode": result.prepared.decision.mode,
+                "reason": result.prepared.decision.reason,
+                "temperature": effective_temp,
+                "tool_events": [
+                    {
+                        "name": evt.name,
+                        "arguments": evt.arguments,
+                        "result_preview": evt.result_preview,
+                    }
+                    for evt in result.tool_events
+                ],
+                "sources": _serialize_sources(result),
+                "ttft_ms": result.stats.ttft_ms,
+                "tokens_per_second": round(result.stats.tokens_per_second, 2),
+                "completion_tokens": result.stats.completion_tokens,
             }
+            if body.save_session:
+                updated_history = [
+                    *body.messages,
+                    {"role": "assistant", "content": result.content},
+                ]
+                saved = await core.save_chat_session(
+                    messages=updated_history, session_id=body.session_id
+                )
+                payload["session"] = {
+                    "id": saved.id,
+                    "title": saved.title,
+                    "updated_at": saved.updated_at,
+                }
+            return payload
         except LLMServerUnavailableError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     async def _sse() -> AsyncIterator[str]:
-        try:
-            prepared, stream = await core.stream_chat(
-                messages=body.messages,
-                force_mode=body.mode,
-                use_rag=body.use_rag,
-                use_web=body.use_web,
-                max_tokens=body.max_tokens,
-            )
-            yield f"data: {json.dumps({'type': 'meta', 'mode': prepared.decision.mode, 'reason': prepared.decision.reason})}\n\n"
-            async for chunk in stream:
-                if await request.is_disconnected():
-                    break
-                if chunk.content:
-                    yield f"data: {json.dumps({'type': 'delta', 'content': chunk.content})}\n\n"
-                if chunk.stats is not None:
-                    yield f"data: {json.dumps({'type': 'stats', 'ttft_ms': chunk.stats.ttft_ms, 'tps': round(chunk.stats.tokens_per_second, 2)})}\n\n"
-            yield "data: [DONE]\n\n"
-        except LLMServerUnavailableError as exc:
-            yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)})}\n\n"
-            yield "data: [DONE]\n\n"
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        loop_thread_id = threading.get_ident()
 
-    return StreamingResponse(_sse(), media_type="text/event-stream")
+        def _push(event: dict[str, Any]) -> None:
+            if threading.get_ident() == loop_thread_id:
+                queue.put_nowait(event)
+            else:
+                loop.call_soon_threadsafe(queue.put_nowait, event)
+
+        def _on_status(msg: str) -> None:
+            _push({"type": "status", "message": msg})
+
+        def _on_tool_event(evt: ToolEvent) -> None:
+            _push(
+                {
+                    "type": "tool_call",
+                    "name": evt.name,
+                    "arguments": evt.arguments,
+                    "result_preview": evt.result_preview,
+                }
+            )
+
+        def _on_reasoning_delta(chunk: str) -> None:
+            _push({"type": "reasoning", "content": chunk})
+
+        def _on_content_delta(chunk: str) -> None:
+            _push({"type": "delta", "content": chunk})
+
+        async def _worker() -> None:
+            try:
+                result = await core.run_agent_turn(
+                    messages=compacted_messages,
+                    force_mode=body.mode,
+                    use_rag=body.use_rag,
+                    use_web=body.use_web,
+                    web_mode=resolved_web_mode,
+                    temperature=body.temperature,
+                    max_tokens=body.max_tokens,
+                    enable_tools=body.enable_tools,
+                    on_tool_event=_on_tool_event,
+                    on_status=_on_status,
+                    on_content_delta=_on_content_delta,
+                    on_reasoning_delta=_on_reasoning_delta,
+                )
+                effective_temp = (
+                    body.temperature
+                    if body.temperature is not None
+                    else result.prepared.decision.temperature
+                )
+                await queue.put(
+                    {
+                        "type": "meta",
+                        "mode": result.prepared.decision.mode,
+                        "reason": result.prepared.decision.reason,
+                        "temperature": effective_temp,
+                    }
+                )
+                sources = _serialize_sources(result)
+                if sources["rag"] or sources["web"]:
+                    await queue.put({"type": "sources", **sources})
+                await queue.put(
+                    {
+                        "type": "stats",
+                        "ttft_ms": result.stats.ttft_ms,
+                        "tps": round(result.stats.tokens_per_second, 2),
+                        "completion_tokens": result.stats.completion_tokens,
+                    }
+                )
+                if body.save_session:
+                    updated_history = [
+                        *body.messages,
+                        {"role": "assistant", "content": result.content},
+                    ]
+                    saved = await core.save_chat_session(
+                        messages=updated_history, session_id=body.session_id
+                    )
+                    await queue.put(
+                        {
+                            "type": "session",
+                            "id": saved.id,
+                            "title": saved.title,
+                            "updated_at": saved.updated_at,
+                        }
+                    )
+            except asyncio.CancelledError:
+                raise
+            except LLMServerUnavailableError as exc:
+                await queue.put({"type": "error", "detail": str(exc)})
+            except Exception as exc:
+                await queue.put(
+                    {"type": "error", "detail": f"{type(exc).__name__}: {exc}"}
+                )
+            finally:
+                await queue.put(None)
+
+        task = asyncio.create_task(_worker())
+        try:
+            while True:
+                if await request.is_disconnected():
+                    task.cancel()
+                    break
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if item is None:
+                    break
+                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+        finally:
+            if not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+
+    return StreamingResponse(
+        _sse(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/capabilities", dependencies=[Depends(_verify_bearer)])
+async def api_capabilities() -> dict[str, Any]:
+    core = WintermuteCore()
+    cfg = core.settings.yaml_config
+    tools_raw = ToolRegistry(core).openai_tools()
+    tools = [
+        {
+            "name": str(t["function"]["name"]),
+            "description": str(t["function"].get("description", "")),
+        }
+        for t in tools_raw
+        if isinstance(t, dict) and isinstance(t.get("function"), dict)
+    ]
+    return {
+        "model": cfg.llm.model_alias,
+        "ctx_size": core.settings.llama_ctx_size,
+        "defaults": {
+            "fast_temperature": cfg.router.fast_temperature,
+            "think_temperature": cfg.router.think_temperature,
+            "max_tokens": cfg.llm.max_tokens,
+            "enable_tools": cfg.agent.enable_tools,
+        },
+        "modes": ["auto", "fast", "think"],
+        "web_modes": ["off", "auto", "on"],
+        "tools": tools,
+        "mcp_servers": [
+            {"name": s.name, "enabled": s.enabled} for s in cfg.mcp_servers
+        ],
+    }
+
+
+@app.get("/api/sessions", dependencies=[Depends(_verify_bearer)])
+async def api_list_sessions() -> dict[str, Any]:
+    core = WintermuteCore()
+    summaries = core.sessions.list_sessions()
+    return {
+        "sessions": [
+            {
+                "id": s.id,
+                "title": s.title,
+                "created_at": s.created_at,
+                "updated_at": s.updated_at,
+                "message_count": s.message_count,
+            }
+            for s in summaries
+        ]
+    }
+
+
+@app.get("/api/sessions/{session_id}", dependencies=[Depends(_verify_bearer)])
+async def api_get_session(session_id: str) -> dict[str, Any]:
+    core = WintermuteCore()
+    try:
+        sess = core.sessions.load_session(session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "id": sess.id,
+        "title": sess.title,
+        "created_at": sess.created_at,
+        "updated_at": sess.updated_at,
+        "messages": sess.messages,
+    }
+
+
+@app.post("/api/sessions", dependencies=[Depends(_verify_bearer)])
+async def api_save_session(body: SaveSessionRequest) -> dict[str, Any]:
+    core = WintermuteCore()
+    try:
+        sess = await core.save_chat_session(
+            messages=body.messages,
+            session_id=body.session_id,
+            title=body.title,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "id": sess.id,
+        "title": sess.title,
+        "created_at": sess.created_at,
+        "updated_at": sess.updated_at,
+        "messages": sess.messages,
+    }
+
+
+@app.patch("/api/sessions/{session_id}", dependencies=[Depends(_verify_bearer)])
+async def api_rename_session(
+    session_id: str, body: RenameSessionRequest
+) -> dict[str, Any]:
+    core = WintermuteCore()
+    try:
+        existing = core.sessions.load_session(session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    updated = core.sessions.save_session(
+        messages=existing.messages,
+        session_id=existing.id,
+        title=body.title.strip(),
+    )
+    return {
+        "id": updated.id,
+        "title": updated.title,
+        "created_at": updated.created_at,
+        "updated_at": updated.updated_at,
+        "message_count": len(updated.messages),
+    }
+
+
+@app.delete("/api/sessions/{session_id}", dependencies=[Depends(_verify_bearer)])
+async def api_delete_session(session_id: str) -> dict[str, Any]:
+    core = WintermuteCore()
+    try:
+        deleted = core.sessions.delete_sessions([session_id])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(
+            status_code=404, detail=f"Chat session not found: {session_id}"
+        )
+    return {"deleted": deleted[0]}
 
 
 @app.post("/api/rag/query", dependencies=[Depends(_verify_bearer)])
@@ -328,9 +629,12 @@ if __name__ == "__main__":
         raise SystemExit(
             "REFUSING TO START: API_HOST is non-loopback while API_BEARER_TOKEN is unset or default."
         )
-    uvicorn.run(
-        "api_mcp_server:app",
-        host=settings.api_host,
-        port=settings.api_port,
-        log_level=settings.log_level.lower(),
-    )
+    uvicorn_kwargs: dict[str, Any] = {
+        "host": settings.api_host,
+        "port": settings.api_port,
+        "log_level": settings.log_level.lower(),
+    }
+    if settings.api_ssl_certfile.strip() and settings.api_ssl_keyfile.strip():
+        uvicorn_kwargs["ssl_certfile"] = settings.api_ssl_certfile.strip()
+        uvicorn_kwargs["ssl_keyfile"] = settings.api_ssl_keyfile.strip()
+    uvicorn.run("api_mcp_server:app", **uvicorn_kwargs)

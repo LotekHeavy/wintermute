@@ -107,6 +107,127 @@ function Stop-PythonService {
 
 $ProxyPidFile = Join-Path $LogsDir "proxy.pid"
 $ApiPidFile = Join-Path $LogsDir "api_mcp.pid"
+$SshTunnelPidFile = Join-Path $LogsDir "ssh_tunnel.pid"
+$EnvFilePath = Join-Path $AppDir ".env"
+
+function Read-DotEnv {
+    param([string]$Path)
+    $map = @{}
+    if (-not (Test-Path $Path)) {
+        return $map
+    }
+    foreach ($line in Get-Content -Path $Path -Encoding UTF8) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed -or $trimmed.StartsWith("#")) {
+            continue
+        }
+        $eqIdx = $trimmed.IndexOf("=")
+        if ($eqIdx -gt 0) {
+            $k = $trimmed.Substring(0, $eqIdx).Trim()
+            $v = $trimmed.Substring($eqIdx + 1).Trim()
+            if (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'"))) {
+                if ($v.Length -ge 2) {
+                    $v = $v.Substring(1, $v.Length - 2)
+                }
+            }
+            $map[$k] = $v
+        }
+    }
+    return $map
+}
+
+function Get-SshTunnelPid {
+    if (-not (Test-Path $SshTunnelPidFile)) {
+        return $null
+    }
+    $rawPid = (Get-Content $SshTunnelPidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($rawPid -match '^\d+$') {
+        $pidVal = [int]$rawPid
+        $proc = Get-Process -Id $pidVal -ErrorAction SilentlyContinue
+        if ($proc -and -not $proc.HasExited) {
+            return $pidVal
+        }
+    }
+    Remove-Item $SshTunnelPidFile -Force -ErrorAction SilentlyContinue
+    return $null
+}
+
+function Start-SshTunnel {
+    $envMap = Read-DotEnv -Path $EnvFilePath
+    $enabled = ($envMap["SSH_TUNNEL_ENABLED"] + "").Trim().ToLowerInvariant()
+    if ($enabled -notin @("true", "1", "yes")) {
+        return
+    }
+
+    $existingPid = Get-SshTunnelPid
+    if ($existingPid) {
+        Write-Host "SSH Tunnel is already running (PID $existingPid)." -ForegroundColor Green
+        return
+    }
+
+    $sshCmd = Get-Command ssh -ErrorAction SilentlyContinue
+    if (-not $sshCmd) {
+        Write-Warning "OpenSSH 'ssh.exe' not found; skipping Reverse SSH Tunnel."
+        return
+    }
+
+    $sshHost = if ($envMap["SSH_TUNNEL_HOST"]) { $envMap["SSH_TUNNEL_HOST"] } else { "neuromancer.heavy.ch" }
+    $sshUser = if ($envMap["SSH_TUNNEL_USER"]) { $envMap["SSH_TUNNEL_USER"] } else { "marcel" }
+    $sshPort = if ($envMap["SSH_TUNNEL_PORT"]) { $envMap["SSH_TUNNEL_PORT"] } else { "22" }
+    $keyPath = ($envMap["SSH_TUNNEL_KEY_PATH"] + "").Trim()
+    $remoteBind = if ($envMap["SSH_TUNNEL_REMOTE_BIND"]) { $envMap["SSH_TUNNEL_REMOTE_BIND"] } else { "172.18.0.1" }
+    $remotePort = if ($envMap["SSH_TUNNEL_REMOTE_PORT"]) { $envMap["SSH_TUNNEL_REMOTE_PORT"] } else { "18082" }
+    $localPort = if ($envMap["SSH_TUNNEL_LOCAL_PORT"]) { $envMap["SSH_TUNNEL_LOCAL_PORT"] } else { "8082" }
+
+    $forwardSpec = "${remoteBind}:${remotePort}:127.0.0.1:${localPort}"
+    $sshArgs = @(
+        "-N",
+        "-o", "BatchMode=yes",
+        "-o", "ExitOnForwardFailure=yes",
+        "-o", "ServerAliveInterval=30",
+        "-o", "ServerAliveCountMax=3",
+        "-R", $forwardSpec
+    )
+    if ($keyPath) {
+        $sshArgs += @("-i", $keyPath)
+    }
+    $sshArgs += @("-p", $sshPort, "${sshUser}@${sshHost}")
+
+    $sshStdout = Join-Path $LogsDir "ssh-tunnel-stdout.log"
+    $sshStderr = Join-Path $LogsDir "ssh-tunnel-stderr.log"
+
+    Write-Host "Starting Reverse SSH Tunnel ($forwardSpec -> ${sshUser}@${sshHost}:${sshPort})..." -ForegroundColor Cyan
+    $proc = Start-Process -FilePath $sshCmd.Source `
+        -ArgumentList $sshArgs `
+        -WorkingDirectory $AppDir `
+        -RedirectStandardOutput $sshStdout `
+        -RedirectStandardError $sshStderr `
+        -PassThru `
+        -WindowStyle Hidden
+
+    Set-Content -Path $SshTunnelPidFile -Value $proc.Id -Encoding ASCII
+
+    for ($i = 0; $i -lt 5; $i++) {
+        Start-Sleep -Milliseconds 300
+        if ($proc.HasExited) {
+            Remove-Item $SshTunnelPidFile -Force -ErrorAction SilentlyContinue
+            Write-Warning "Reverse SSH Tunnel exited with code $($proc.ExitCode). Check $sshStderr"
+            return
+        }
+    }
+    Write-Host "Reverse SSH Tunnel active (PID $($proc.Id))." -ForegroundColor Green
+}
+
+function Stop-SshTunnel {
+    $pidVal = Get-SshTunnelPid
+    if ($pidVal) {
+        Write-Host "Stopping Reverse SSH Tunnel (PID $pidVal)..."
+        Stop-Process -Id $pidVal -Force -ErrorAction SilentlyContinue
+        Remove-Item $SshTunnelPidFile -Force -ErrorAction SilentlyContinue
+    } else {
+        Write-Host "Reverse SSH Tunnel is not running."
+    }
+}
 
 switch ($Action) {
     "start" {
@@ -120,6 +241,8 @@ switch ($Action) {
             -PidFile $ApiPidFile `
             -StdoutLog (Join-Path $LogsDir "api-mcp-stdout.log") `
             -StderrLog (Join-Path $LogsDir "api-mcp-stderr.log")
+
+        Start-SshTunnel
 
         if (-not $NoChat) {
             Write-Host "`nLaunching Wintermute CLI Chat...`n" -ForegroundColor Cyan
@@ -137,6 +260,7 @@ switch ($Action) {
         }
     }
     "stop" {
+        Stop-SshTunnel
         Stop-PythonService -Name "Remote API & MCP" -Port 8082 -PidFile $ApiPidFile
         Stop-PythonService -Name "VS Code Proxy" -Port 8081 -PidFile $ProxyPidFile
         & $StartLlamaScript -Action stop
@@ -146,7 +270,9 @@ switch ($Action) {
         & $StartLlamaScript -Action status
         $p8081 = Get-ListeningPid -Port 8081
         $p8082 = Get-ListeningPid -Port 8082
+        $sshPid = Get-SshTunnelPid
         Write-Host ("VS Code Proxy (8081):   " + ($(if ($p8081) { "RUNNING (PID $p8081)" } else { "STOPPED" })))
         Write-Host ("Remote API/MCP (8082):  " + ($(if ($p8082) { "RUNNING (PID $p8082)" } else { "STOPPED" })))
+        Write-Host ("SSH Tunnel (Hetzner):   " + ($(if ($sshPid) { "RUNNING (PID $sshPid)" } else { "STOPPED" })))
     }
 }

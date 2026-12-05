@@ -200,6 +200,8 @@ class Settings(BaseSettings):
     api_host: str = "127.0.0.1"
     api_port: int = 8082
     api_bearer_token: str = "CHANGE_ME_GENERATE_A_LONG_RANDOM_SECRET"
+    api_ssl_certfile: str = ""
+    api_ssl_keyfile: str = ""
 
     yaml_config: YAMLConfig = Field(default_factory=YAMLConfig)
 

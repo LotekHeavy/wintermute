@@ -507,6 +507,7 @@ class WintermuteCore:
         use_web: bool = False,
         web_mode: WebMode | None = None,
         temperature: float | None = None,
+        max_tokens: int | None = None,
         enable_tools: bool | None = None,
         on_tool_event: Callable[[ToolEvent], None] | None = None,
         on_status: Callable[[str], None] | None = None,
@@ -538,7 +539,10 @@ class WintermuteCore:
             saw_r = False
             saw_c = False
             async for ch in self.llm.stream_chat(
-                messages=msgs, decision=prepared.decision, temperature=temperature
+                messages=msgs,
+                decision=prepared.decision,
+                max_tokens=max_tokens,
+                temperature=temperature,
             ):
                 if ch.reasoning:
                     if not saw_r and on_status is not None:
@@ -595,6 +599,7 @@ class WintermuteCore:
                 async for ch in self.llm.stream_chat(
                     messages=working_messages,
                     decision=prepared.decision,
+                    max_tokens=max_tokens,
                     temperature=temperature,
                     tools=openai_tools,
                 ):

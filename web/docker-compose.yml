@@ -1,0 +1,20 @@
+services:
+  wintermute-web:
+    build: .
+    container_name: wintermute-web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8091:8091"
+    env_file:
+      - .env
+    security_opt:
+      - "no-new-privileges:true"
+    # Optional: Self-Signed TLS-Zertifikat des Heim-PCs mounten (siehe DEPLOY.md)
+    # volumes:
+    #   - ./certs:/app/certs:ro
+    networks:
+      - core-net
+
+networks:
+  core-net:
+    external: true

@@ -17,6 +17,7 @@ Du entwickelst **Wintermute**, einen lokalen Single-User-KI-Assistenten (Coding,
 - **RAG (`sqlite-vec` + SQLite FTS5):** Kein MongoDB und kein schwerer DB-Daemon. Hybrid Search über eine lokale SQLite-Datei unter `D:\Wintermute\rag\`.
 - **Embeddings:** Standardmässig **ausschliesslich auf CPU** (damit Gemma 4 12B dauerhaft im 12-GB-VRAM bleibt und laufendes RAG-/Web-Ingesting nicht blockiert). Nur bei explizitem `--gpu-embed` wird `llama-server.exe` temporär gestoppt, Embeddings per isoliertem Subprozess auf der RTX 5070 gerechnet und `llama-server.exe` danach neu gestartet.
 - **Kein doppelter Core-Code:** `cli.py`, `proxy_server.py` (`127.0.0.1:8081`) und `api_mcp_server.py` (Port `8082`) bauen auf demselben `wintermute`-Core auf.
+- **Core-First & Parität (CLI + Web):** Neue Features immer zuerst in `wintermute/core.py` implementieren, über `api_mcp_server.py` exponieren und standardmässig sowohl in `cli.py` als auch im Web-Client (`web/`) verfügbar machen, sofern im Browser sinnvoll; CLI und Web bleiben reine Präsentations-Adapter.
 - **Sicherheit:** Standard-Bind auf `127.0.0.1`; `api_mcp_server.py` zwingend mit Bearer-Token (`API_BEARER_TOKEN` aus `.env`) absichern und auf spätere Router-IP-Whitelist (Hetzner-IP) + TLS/VPN auslegen.
 
 ## 3. Code-Qualität & Git

@@ -1,0 +1,48 @@
+name: Deploy Web to deploy-web branch
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "web/**"
+      - ".github/workflows/deploy-web.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install web dependencies
+        run: pip install -r web/requirements.txt
+      - name: Run web tests
+        run: pytest web/tests
+
+  publish-deploy-branch:
+    needs: test-web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build clean deploy-web directory
+        run: |
+          mkdir -p /tmp/deploy-web
+          cp -a web/. /tmp/deploy-web/
+          rm -rf /tmp/deploy-web/tests /tmp/deploy-web/.venv /tmp/deploy-web/.pytest_cache /tmp/deploy-web/__pycache__
+          rm -f /tmp/deploy-web/.env
+      - name: Push to deploy-web branch
+        run: |
+          cd /tmp/deploy-web
+          git init -b deploy-web
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Deploy web from main (${GITHUB_SHA::7})"
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git push --force origin deploy-web
