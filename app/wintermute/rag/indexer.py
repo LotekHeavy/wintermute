@@ -22,6 +22,7 @@ from wintermute.rag.db import (
     serialize_float32,
 )
 from wintermute.rag.embeddings import EmbeddingEngine
+from wintermute.rag.tagger import derive_tags, merge_tags
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,11 +362,19 @@ class DocumentIndexer:
                         else:
                             report.indexed += 1
 
+                        tags_csv = derive_tags(
+                            source_path=str(file_path),
+                            title=parsed.title,
+                            file_ext=file_path.suffix.lower(),
+                            text=cleaned_text,
+                            docs_root=target_dir,
+                            tag_rules=rag_cfg.tag_rules,
+                        )
                         cur = conn.execute(
                             """
                             INSERT INTO documents
-                                (source_path, source_type, file_ext, title, url, sha256, modified_at, indexed_at)
-                            VALUES (?, 'file', ?, ?, '', ?, ?, ?)
+                                (source_path, source_type, file_ext, title, url, sha256, modified_at, indexed_at, tags)
+                            VALUES (?, 'file', ?, ?, '', ?, ?, ?, ?)
                             """,
                             (
                                 str(file_path),
@@ -374,6 +383,7 @@ class DocumentIndexer:
                                 sha,
                                 mtime_iso,
                                 now_iso,
+                                tags_csv,
                             ),
                         )
                         new_doc_id = int(cur.lastrowid)
@@ -408,3 +418,60 @@ class DocumentIndexer:
 
         report.duration_seconds = round(time.perf_counter() - start_t, 2)
         return report
+
+
+def retag_existing_documents(settings: Settings) -> dict[str, int]:
+    """Backfill automatic tags for all existing RAG documents without re-embedding."""
+    from wintermute.rag.tagger import derive_tags, merge_tags
+
+    if not settings.rag_db_path.exists():
+        return {"total": 0, "updated": 0, "tagged": 0}
+
+    rag_cfg = settings.yaml_config.rag
+    conn = connect_rag_db(settings.rag_db_path)
+    init_rag_schema(conn, embedding_dim=rag_cfg.embedding_dim)
+    try:
+        rows = conn.execute(
+            """
+            SELECT
+                d.id,
+                d.source_path,
+                d.source_type,
+                d.file_ext,
+                d.title,
+                d.url,
+                d.tags,
+                COALESCE(
+                    (SELECT c.content FROM chunks c WHERE c.document_id = d.id ORDER BY c.chunk_index ASC LIMIT 1),
+                    ''
+                ) AS sample_text
+            FROM documents d
+            """
+        ).fetchall()
+
+        updated = 0
+        tagged = 0
+        for row in rows:
+            auto_csv = derive_tags(
+                source_path=row["source_path"],
+                title=row["title"],
+                url=row["url"] or None,
+                file_ext=row["file_ext"],
+                text=row["sample_text"],
+                docs_root=settings.docs_dir,
+                tag_rules=rag_cfg.tag_rules,
+            )
+            auto_list = [t for t in auto_csv.split(",") if t]
+            merged = merge_tags(row["tags"], auto_list)
+            if merged:
+                tagged += 1
+            if merged != (row["tags"] or ""):
+                conn.execute(
+                    "UPDATE documents SET tags = ? WHERE id = ?",
+                    (merged, int(row["id"])),
+                )
+                updated += 1
+        conn.commit()
+        return {"total": len(rows), "updated": updated, "tagged": tagged}
+    finally:
+        conn.close()

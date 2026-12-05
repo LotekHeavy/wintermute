@@ -71,13 +71,18 @@ class HybridRetriever:
             )
         return self._reranker
 
-    def search(self, query: str, top_k: int | None = None) -> list[RetrievedChunk]:
-        """Return Top-K chunks ranked by Reciprocal Rank Fusion."""
+    def search(
+        self, query: str, top_k: int | None = None, tag: str | None = None
+    ) -> list[RetrievedChunk]:
+        """Return Top-K chunks ranked by Reciprocal Rank Fusion, optionally filtered by tag."""
         if not query.strip():
             return []
+        from wintermute.rag.tagger import normalize_tag
+
         rag_cfg = self._settings.yaml_config.rag
         k = top_k or rag_cfg.top_k
-        candidate_k = max(k * 3, 15)
+        norm_tag = normalize_tag(tag) if tag else ""
+        candidate_k = max(k * 10, 50) if norm_tag else max(k * 3, 15)
 
         if not self._settings.rag_db_path.exists():
             return []
@@ -140,28 +145,50 @@ class HybridRetriever:
             filtered_ids = [
                 cid for cid in top_ids if rrf_scores[cid] >= rag_cfg.min_rrf_score
             ]
-            candidate_limit = max(k * 3, 15) if rag_cfg.rerank_enabled else k
+            candidate_limit = (
+                max(k * 10, 50)
+                if norm_tag
+                else (max(k * 3, 15) if rag_cfg.rerank_enabled else k)
+            )
             selected_ids = filtered_ids[:candidate_limit]
             if not selected_ids:
                 return []
 
             placeholders = ",".join("?" for _ in selected_ids)
-            rows = conn.execute(
-                f"""
-                SELECT
-                    c.id AS chunk_id,
-                    c.content,
-                    c.section,
-                    d.source_path,
-                    d.source_type,
-                    d.title,
-                    d.url
-                FROM chunks c
-                JOIN documents d ON d.id = c.document_id
-                WHERE c.id IN ({placeholders})
-                """,
-                tuple(selected_ids),
-            ).fetchall()
+            if norm_tag:
+                rows = conn.execute(
+                    f"""
+                    SELECT
+                        c.id AS chunk_id,
+                        c.content,
+                        c.section,
+                        d.source_path,
+                        d.source_type,
+                        d.title,
+                        d.url
+                    FROM chunks c
+                    JOIN documents d ON d.id = c.document_id
+                    WHERE c.id IN ({placeholders}) AND (',' || d.tags || ',') LIKE ?
+                    """,
+                    (*selected_ids, f"%,{norm_tag},%"),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"""
+                    SELECT
+                        c.id AS chunk_id,
+                        c.content,
+                        c.section,
+                        d.source_path,
+                        d.source_type,
+                        d.title,
+                        d.url
+                    FROM chunks c
+                    JOIN documents d ON d.id = c.document_id
+                    WHERE c.id IN ({placeholders})
+                    """,
+                    tuple(selected_ids),
+                ).fetchall()
 
             row_map = {int(r["chunk_id"]): r for r in rows}
             results: list[RetrievedChunk] = []

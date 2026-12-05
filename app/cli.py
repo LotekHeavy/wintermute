@@ -233,9 +233,12 @@ def _print_help() -> None:
     table.add_row("/web-login <url>", "Open local browser to sign into a site (saves session)")
     table.add_row("/save-rag [-b] [--depth 1] <url|1>", "Save URL(s) or crawl depth 1 into RAG (-b=browser)")
     table.add_row("/ingest-url [--ext .tar.gz] <url>", "Download files/archives from URL, extract & index into RAG")
-    table.add_row("/rag-list", "List all indexed files and web pages in local RAG")
-    table.add_row("/rag-delete <id... | all>", "Delete one or more entries from local RAG")
+    table.add_row("/rag-list [tag]", "List indexed files & web pages in local RAG (max 40, optional tag)")
+    table.add_row("/rag-tags", "List all RAG tags with document counts")
+    table.add_row("/rag-tag <id...> +<tag...>", "Add manual tags to existing RAG entries")
+    table.add_row("/rag-delete <id... | --tag <t> | all>", "Delete entries from local RAG")
     table.add_row("/rag-refresh [-b] [id... | all]", "Manually re-fetch stored web URLs (SHA-256 diff)")
+    table.add_row("/rag-retag", "Re-apply auto-tagging rules to existing RAG entries")
     table.add_row("/rss-add <name> <url>", "Save an RSS/Atom feed for news & updates")
     table.add_row("/rss-list", "List all saved RSS/Atom feeds")
     table.add_row("/rss-delete <name | nr>", "Remove a saved RSS/Atom feed")
@@ -876,30 +879,64 @@ async def _chat_loop(core: WintermuteCore) -> None:
                         console.print(f"[red]Failed to store {url}: {exc}[/red]")
                 continue
             if cmd == "/rag-list":
-                docs = core.list_rag_documents()
+                tag_filter = arg.strip() or None
+                docs = core.list_rag_documents(tag=tag_filter)
                 if not docs:
-                    console.print("[yellow]Local RAG database is empty.[/yellow]")
-                    continue
-                table = Table(title="Local RAG Documents")
-                table.add_column("ID", style="cyan", justify="right", width=5)
-                table.add_column("Typ", style="green", width=5)
-                table.add_column("Chunks", justify="right", width=7)
-                table.add_column("Titel")
-                table.add_column("Quelle", style="dim")
-                for d in docs:
-                    origin = d.get("url") or d.get("source_path") or ""
-                    table.add_row(
-                        str(d["id"]),
-                        str(d["source_type"]),
-                        str(d["chunk_count"]),
-                        str(d["title"])[:45],
-                        str(origin)[:70],
+                    msg = (
+                        f"No RAG documents found with tag '{tag_filter}'."
+                        if tag_filter
+                        else "Local RAG database is empty."
                     )
+                    console.print(f"[yellow]{msg}[/yellow]")
+                    continue
+                _print_rag_docs_table(docs, tag_filter=tag_filter)
+                continue
+            if cmd == "/rag-tags":
+                tags = core.list_rag_tags()
+                if not tags:
+                    console.print("[yellow]No RAG tags found.[/yellow]")
+                    continue
+                table = Table(title="Local RAG Tags")
+                table.add_column("Tag", style="cyan")
+                table.add_column("Docs", justify="right", style="green", width=7)
+                for item in tags:
+                    table.add_row(str(item["tag"]), str(item["count"]))
                 console.print(table)
+                continue
+            if cmd == "/rag-tag":
+                tokens = arg.split() if arg else []
+                doc_ids = [int(t) for t in tokens if t.isdigit()]
+                manual_tags = [t.lstrip("+") for t in tokens if not t.isdigit() and t.lstrip("+")]
+                if not doc_ids or not manual_tags:
+                    console.print("[red]Usage: /rag-tag <id ...> +<tag ...>[/red]")
+                    continue
+                updated = core.add_rag_tags(doc_ids, manual_tags)
+                if not updated:
+                    console.print("[yellow]No matching RAG document IDs found.[/yellow]")
+                else:
+                    for item in updated:
+                        console.print(f"[green]ID {item['id']}:[/green] {item['tags']}")
                 continue
             if cmd == "/rag-delete":
                 if not arg:
-                    console.print("[red]Usage: /rag-delete <id ... | all>[/red]")
+                    console.print("[red]Usage: /rag-delete <id ... | --tag <tag> | all>[/red]")
+                    continue
+                tokens = arg.split()
+                if len(tokens) >= 2 and tokens[0] == "--tag":
+                    target_tag = tokens[1]
+                    matching = core.list_rag_documents(tag=target_tag)
+                    if not matching:
+                        console.print(f"[yellow]No RAG entries found with tag '{target_tag}'.[/yellow]")
+                        continue
+                    if len(matching) > 1:
+                        confirm = console.input(
+                            f"[yellow]Delete {len(matching)} RAG entries with tag '{target_tag}'? [y/N]: [/yellow]"
+                        ).strip().lower()
+                        if confirm not in ("y", "yes", "j", "ja"):
+                            console.print("[dim]Cancelled.[/dim]")
+                            continue
+                    deleted = core.delete_rag_by_tag(target_tag)
+                    console.print(f"[green]Deleted {len(deleted)} RAG entry/entries for tag '{target_tag}'.[/green]")
                     continue
                 docs = core.list_rag_documents()
                 if not docs:
@@ -908,7 +945,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
                 if arg.lower() == "all":
                     target_ids = [int(d["id"]) for d in docs]
                 else:
-                    target_ids = [int(t) for t in arg.split() if t.isdigit()]
+                    target_ids = [int(t) for t in tokens if t.isdigit()]
                 if not target_ids:
                     console.print("[red]No valid numeric RAG IDs provided.[/red]")
                     continue
@@ -921,6 +958,12 @@ async def _chat_loop(core: WintermuteCore) -> None:
                         continue
                 deleted = core.delete_rag_documents(target_ids)
                 console.print(f"[green]Deleted {len(deleted)} RAG entry/entries (IDs: {deleted}).[/green]")
+                continue
+            if cmd == "/rag-retag":
+                res = core.retag_rag_documents()
+                console.print(
+                    f"[green]Retagged RAG:[/green] total={res['total']}, updated={res['updated']}, tagged={res['tagged']}"
+                )
                 continue
             if cmd == "/rag-refresh":
                 tokens = arg.split() if arg else []
@@ -1391,30 +1434,90 @@ def web_login(
     console.print("[green]Login session saved.[/green]")
 
 
-@app.command("rag-list")
-def rag_list() -> None:
-    """List all indexed files and web pages in local RAG."""
-    core = WintermuteCore()
-    docs = core.list_rag_documents()
-    if not docs:
-        console.print("[yellow]Local RAG database is empty.[/yellow]")
-        return
-    table = Table(title="Local RAG Documents")
+def _print_rag_docs_table(
+    docs: list[dict[str, Any]], tag_filter: str | None = None, limit: int = 40
+) -> None:
+    """Render a capped Rich table of RAG documents including tags."""
+    total = len(docs)
+    shown = docs[:limit]
+    title = (
+        f"Local RAG Documents (tag={tag_filter}, showing {len(shown)}/{total})"
+        if tag_filter
+        else f"Local RAG Documents (showing {len(shown)}/{total})"
+    )
+    table = Table(title=title)
     table.add_column("ID", style="cyan", justify="right", width=5)
     table.add_column("Typ", style="green", width=5)
     table.add_column("Chunks", justify="right", width=7)
+    table.add_column("Tags", style="magenta", width=26)
     table.add_column("Titel")
     table.add_column("Quelle", style="dim")
-    for d in docs:
+    for d in shown:
         origin = d.get("url") or d.get("source_path") or ""
         table.add_row(
             str(d["id"]),
             str(d["source_type"]),
             str(d["chunk_count"]),
-            str(d["title"])[:45],
-            str(origin)[:70],
+            str(d.get("tags") or "")[:26],
+            str(d["title"])[:38],
+            str(origin)[:55],
         )
     console.print(table)
+    if total > limit:
+        console.print(
+            f"[dim]Showing newest {limit} of {total} documents. Use `/rag-list <tag>` or `/rag-tags` to filter.[/dim]"
+        )
+
+
+@app.command("rag-list")
+def rag_list(
+    tag: Annotated[Optional[str], typer.Argument(help="Optional tag filter")] = None,
+) -> None:
+    """List indexed files and web pages in local RAG (newest 40)."""
+    core = WintermuteCore()
+    docs = core.list_rag_documents(tag=tag)
+    if not docs:
+        console.print("[yellow]Local RAG database is empty (or no docs match tag).[/yellow]")
+        return
+    _print_rag_docs_table(docs, tag_filter=tag)
+
+
+@app.command("rag-tags")
+def rag_tags() -> None:
+    """List all RAG tags with document counts."""
+    core = WintermuteCore()
+    tags = core.list_rag_tags()
+    if not tags:
+        console.print("[yellow]No RAG tags found.[/yellow]")
+        return
+    table = Table(title="Local RAG Tags")
+    table.add_column("Tag", style="cyan")
+    table.add_column("Docs", justify="right", style="green", width=7)
+    for item in tags:
+        table.add_row(str(item["tag"]), str(item["count"]))
+    console.print(table)
+
+
+@app.command("rag-tag")
+def rag_tag(
+    doc_ids: Annotated[list[int], typer.Argument(help="Document ID(s) to tag")],
+    tags: Annotated[list[str], typer.Option("--tag", "-t", help="Tag(s) to add")],
+) -> None:
+    """Add manual tags to existing RAG documents."""
+    core = WintermuteCore()
+    updated = core.add_rag_tags(doc_ids, tags)
+    for item in updated:
+        console.print(f"[green]ID {item['id']}:[/green] {item['tags']}")
+
+
+@app.command("rag-retag")
+def rag_retag() -> None:
+    """Re-apply automatic tagging rules to all existing RAG documents."""
+    core = WintermuteCore()
+    res = core.retag_rag_documents()
+    console.print(
+        f"[green]Retagged RAG:[/green] total={res['total']}, updated={res['updated']}, tagged={res['tagged']}"
+    )
 
 
 @app.command("rag-delete")

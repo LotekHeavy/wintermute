@@ -27,9 +27,12 @@ SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
     ("/web-login", "Open browser to log into a site"),
     ("/save-rag", "Save URL(s) or Web hits to RAG"),
     ("/ingest-url", "Download files/archives from URL & index"),
-    ("/rag-list", "List indexed files & web pages in RAG"),
+    ("/rag-list", "List indexed RAG docs (optional [tag])"),
+    ("/rag-tags", "List all RAG tags with document counts"),
+    ("/rag-tag", "Add manual tags to RAG docs (<id...> +<tag...>)"),
     ("/rag-delete", "Delete entries from local RAG"),
     ("/rag-refresh", "Re-fetch stored web URLs (SHA-256 diff)"),
+    ("/rag-retag", "Re-apply auto-tagging rules to existing RAG docs"),
     ("/rss-add", "Save an RSS/Atom feed (<name> <url>)"),
     ("/rss-list", "List saved RSS/Atom feeds"),
     ("/rss-delete", "Delete a saved RSS feed (<name|nr>)"),
@@ -62,7 +65,7 @@ SUB_COMPLETIONS: dict[str, tuple[str, ...]] = {
     "/ingest-url": ("--ext .tar.gz", "--ext .pdf", "--max-files 15"),
     "/bg-ingest": ("--ext .tar.gz", "--ext .pdf", "--max-files 15"),
     "/delete": ("all",),
-    "/rag-delete": ("all",),
+    "/rag-delete": ("all", "--tag"),
     "/rag-refresh": ("--browser", "all"),
 }
 

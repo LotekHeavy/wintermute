@@ -93,13 +93,23 @@ class WebIngestor:
             )
             vectors = self._embedder.embed_texts(chunks, use_gpu=False)
 
+            from wintermute.rag.tagger import derive_tags
+
+            tags_csv = derive_tags(
+                source_path=final_url,
+                title=final_title,
+                url=final_url,
+                file_ext=".md",
+                text=final_text,
+                tag_rules=rag_cfg.tag_rules,
+            )
             cur = conn.execute(
                 """
                 INSERT INTO documents
-                    (source_path, source_type, file_ext, title, url, sha256, modified_at, indexed_at)
-                VALUES (?, 'web', '.md', ?, ?, ?, ?, ?)
+                    (source_path, source_type, file_ext, title, url, sha256, modified_at, indexed_at, tags)
+                VALUES (?, 'web', '.md', ?, ?, ?, ?, ?, ?)
                 """,
-                (final_url, final_title, final_url, sha, now_iso, now_iso),
+                (final_url, final_title, final_url, sha, now_iso, now_iso, tags_csv),
             )
             doc_id = int(cur.lastrowid)
 

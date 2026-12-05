@@ -369,6 +369,10 @@ class ToolRegistry:
                         "properties": {
                             "query": {"type": "string", "description": "Search query"},
                             "top_k": {"type": "integer", "default": 5},
+                            "tag": {
+                                "type": "string",
+                                "description": "Optional tag filter (e.g. 'security', 'python', 'srf')",
+                            },
                         },
                         "required": ["query"],
                     },
@@ -534,9 +538,11 @@ class ToolRegistry:
                 return json.dumps(get_system_metrics(self._core.settings.wintermute_root))
 
             if name == "search_local_rag":
+                raw_tag = arguments.get("tag")
                 chunks = self._core.query_rag(
                     query=str(arguments.get("query", "")),
                     top_k=int(arguments.get("top_k", 5)),
+                    tag=str(raw_tag) if raw_tag else None,
                 )
                 return json.dumps(
                     [

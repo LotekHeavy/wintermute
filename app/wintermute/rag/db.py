@@ -45,7 +45,8 @@ def init_rag_schema(conn: sqlite3.Connection, embedding_dim: int = 384) -> None:
             url TEXT NOT NULL DEFAULT '',
             sha256 TEXT NOT NULL,
             modified_at TEXT NOT NULL,
-            indexed_at TEXT NOT NULL
+            indexed_at TEXT NOT NULL,
+            tags TEXT NOT NULL DEFAULT ''
         );
 
         CREATE TABLE IF NOT EXISTS chunks (
@@ -73,6 +74,9 @@ def init_rag_schema(conn: sqlite3.Connection, embedding_dim: int = 384) -> None:
         );
         """
     )
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(documents)").fetchall()}
+    if "tags" not in cols:
+        conn.execute("ALTER TABLE documents ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
     conn.commit()
 
 
@@ -129,31 +133,136 @@ def get_db_stats(db_path: Path) -> dict[str, Any]:
         conn.close()
 
 
-def list_documents(db_path: Path) -> list[dict[str, Any]]:
-    """List all indexed documents and web pages with their chunk counts."""
+def list_documents(db_path: Path, tag: str | None = None) -> list[dict[str, Any]]:
+    """List indexed documents and web pages with chunk counts, optionally filtered by tag."""
     if not db_path.exists():
         return []
+    from wintermute.rag.tagger import normalize_tag
+
     conn = connect_rag_db(db_path)
     try:
-        rows = conn.execute(
-            """
-            SELECT
-                d.id,
-                d.source_type,
-                d.title,
-                d.source_path,
-                d.url,
-                d.indexed_at,
-                COUNT(c.id) AS chunk_count
-            FROM documents d
-            LEFT JOIN chunks c ON c.document_id = d.id
-            GROUP BY d.id
-            ORDER BY d.id DESC
-            """
-        ).fetchall()
+        norm_tag = normalize_tag(tag) if tag else ""
+        if norm_tag:
+            rows = conn.execute(
+                """
+                SELECT
+                    d.id,
+                    d.source_type,
+                    d.title,
+                    d.source_path,
+                    d.url,
+                    d.indexed_at,
+                    d.tags,
+                    COUNT(c.id) AS chunk_count
+                FROM documents d
+                LEFT JOIN chunks c ON c.document_id = d.id
+                WHERE (',' || d.tags || ',') LIKE ?
+                GROUP BY d.id
+                ORDER BY d.id DESC
+                """,
+                (f"%,{norm_tag},%",),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT
+                    d.id,
+                    d.source_type,
+                    d.title,
+                    d.source_path,
+                    d.url,
+                    d.indexed_at,
+                    d.tags,
+                    COUNT(c.id) AS chunk_count
+                FROM documents d
+                LEFT JOIN chunks c ON c.document_id = d.id
+                GROUP BY d.id
+                ORDER BY d.id DESC
+                """
+            ).fetchall()
         return [dict(r) for r in rows]
     except sqlite3.OperationalError:
         return []
+    finally:
+        conn.close()
+
+
+def list_tags(db_path: Path) -> list[dict[str, Any]]:
+    """Return all tags with document counts, ordered by frequency descending."""
+    if not db_path.exists():
+        return []
+    from wintermute.rag.tagger import parse_tags_csv
+
+    conn = connect_rag_db(db_path)
+    try:
+        rows = conn.execute("SELECT tags FROM documents").fetchall()
+        counts: dict[str, int] = {}
+        for row in rows:
+            for tag in parse_tags_csv(row["tags"]):
+                counts[tag] = counts.get(tag, 0) + 1
+        return [
+            {"tag": tag, "count": count}
+            for tag, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        ]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        conn.close()
+
+
+def add_tags_to_documents(
+    db_path: Path, doc_ids: list[int], tags: list[str]
+) -> list[dict[str, Any]]:
+    """Add one or more manual tags to existing documents by ID."""
+    if not db_path.exists() or not doc_ids or not tags:
+        return []
+    from wintermute.rag.tagger import merge_tags
+
+    conn = connect_rag_db(db_path)
+    updated: list[dict[str, Any]] = []
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(documents)").fetchall()}
+        if "tags" not in cols:
+            conn.execute("ALTER TABLE documents ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
+        for did in doc_ids:
+            row = conn.execute(
+                "SELECT id, tags FROM documents WHERE id = ?", (did,)
+            ).fetchone()
+            if row is not None:
+                merged = merge_tags(row["tags"], tags)
+                conn.execute(
+                    "UPDATE documents SET tags = ? WHERE id = ?",
+                    (merged, int(did)),
+                )
+                updated.append({"id": int(did), "tags": merged})
+        conn.commit()
+        return updated
+    finally:
+        conn.close()
+
+
+def delete_documents_by_tag(db_path: Path, tag: str) -> list[int]:
+    """Delete all documents having the given tag along with their chunks."""
+    if not db_path.exists():
+        return []
+    from wintermute.rag.tagger import normalize_tag
+
+    norm_tag = normalize_tag(tag)
+    if not norm_tag:
+        return []
+    conn = connect_rag_db(db_path)
+    deleted: list[int] = []
+    try:
+        rows = conn.execute(
+            "SELECT id FROM documents WHERE (',' || tags || ',') LIKE ?",
+            (f"%,{norm_tag},%",),
+        ).fetchall()
+        for row in rows:
+            did = int(row["id"])
+            delete_document_and_chunks(conn, did)
+            deleted.append(did)
+        conn.commit()
+        return deleted
     finally:
         conn.close()
 

@@ -13,9 +13,16 @@ from typing import Any
 from wintermute.client import ChatChunk, StreamStats, WintermuteLLMClient
 from wintermute.config import Settings, get_settings
 from wintermute.mcp_ext_client import ExternalMCPManager
-from wintermute.rag.db import delete_documents_by_ids, get_db_stats, list_documents
+from wintermute.rag.db import (
+    add_tags_to_documents,
+    delete_documents_by_ids,
+    delete_documents_by_tag,
+    get_db_stats,
+    list_documents,
+    list_tags,
+)
 from wintermute.rag.embeddings import EmbeddingEngine
-from wintermute.rag.indexer import DocumentIndexer, IngestReport
+from wintermute.rag.indexer import DocumentIndexer, IngestReport, retag_existing_documents
 from wintermute.rag.resource_ingest import ResourceIngestReport, WebResourceIngestor
 from wintermute.rag.retriever import HybridRetriever, RetrievedChunk, format_rag_context
 from wintermute.rag.web_ingest import WebIngestor, WebIngestResult
@@ -262,9 +269,11 @@ class WintermuteCore:
         )
         return prepared, content, reasoning, stats
 
-    def query_rag(self, query: str, top_k: int | None = None) -> list[RetrievedChunk]:
-        """Query the local Hybrid RAG database."""
-        return self.retriever.search(query=query, top_k=top_k)
+    def query_rag(
+        self, query: str, top_k: int | None = None, tag: str | None = None
+    ) -> list[RetrievedChunk]:
+        """Query the local Hybrid RAG database, optionally filtered by tag."""
+        return self.retriever.search(query=query, top_k=top_k, tag=tag)
 
     def ingest_docs(
         self, use_gpu: bool = False, docs_dir: Path | None = None
@@ -296,13 +305,29 @@ class WintermuteCore:
             url=url, depth=depth, max_pages=max_pages, use_browser=use_browser
         )
 
-    def list_rag_documents(self) -> list[dict[str, Any]]:
-        """List all documents and web pages stored in local RAG."""
-        return list_documents(self.settings.rag_db_path)
+    def list_rag_documents(self, tag: str | None = None) -> list[dict[str, Any]]:
+        """List documents and web pages stored in local RAG, optionally filtered by tag."""
+        return list_documents(self.settings.rag_db_path, tag=tag)
+
+    def list_rag_tags(self) -> list[dict[str, Any]]:
+        """List all RAG tags with document counts."""
+        return list_tags(self.settings.rag_db_path)
+
+    def add_rag_tags(self, doc_ids: list[int], tags: list[str]) -> list[dict[str, Any]]:
+        """Add manual tags to existing RAG documents by ID."""
+        return add_tags_to_documents(self.settings.rag_db_path, doc_ids, tags)
 
     def delete_rag_documents(self, doc_ids: list[int]) -> list[int]:
         """Delete one or more documents from local RAG by ID."""
         return delete_documents_by_ids(self.settings.rag_db_path, doc_ids)
+
+    def delete_rag_by_tag(self, tag: str) -> list[int]:
+        """Delete all documents in local RAG matching the given tag."""
+        return delete_documents_by_tag(self.settings.rag_db_path, tag)
+
+    def retag_rag_documents(self) -> dict[str, int]:
+        """Re-apply automatic tagging rules to all existing RAG documents."""
+        return retag_existing_documents(self.settings)
 
     async def refresh_web_rag(
         self, doc_ids: list[int] | None = None, use_browser: bool = False

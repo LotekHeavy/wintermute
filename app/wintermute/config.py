@@ -82,6 +82,44 @@ class RAGConfig(BaseModel):
     rerank_model: str = "BAAI/bge-reranker-v2-m3-int8"
     rerank_min_score: float = 0.15
     max_file_chars: int = 500000
+    tag_rules: dict[str, list[str]] = Field(
+        default_factory=lambda: {
+            "security": [
+                "exploit", "vulnerability", "cve-", "shellcode",
+                "buffer overflow", "privilege escalation", "malware",
+                "phrack", "pentest", "xss", "sql injection",
+            ],
+            "programming": [
+                "python", "def ", "class ", "import ", "function",
+                "compiler", "algorithm", "git ", "docker", "kubernetes",
+                "api", "pytest",
+            ],
+            "networking": [
+                "tcp/ip", "http", "dns", "firewall", "vpn",
+                "wireguard", "packet", "socket", "tls", "ssl", "bgp",
+            ],
+            "linux": [
+                "linux", "kernel", "systemd", "bash", "ubuntu",
+                "debian", "chmod", "iptables",
+            ],
+            "windows": [
+                "windows", "powershell", "registry",
+                "active directory", "win32", "ntfs",
+            ],
+            "ai": [
+                "llm", "rag", "embedding", "transformer",
+                "gguf", "llama", "prompt", "neural",
+            ],
+            "news": [
+                "nachrichten", "schweiz", "bundesrat", "reuters",
+                "bbc", "skynews", "srf", "politik", "wirtschaft",
+            ],
+            "documentation": [
+                "readme", "manual", "guide", "tutorial",
+                "specification", "rfc ",
+            ],
+        }
+    )
     allowed_extensions: list[str] = Field(
         default_factory=lambda: [
             ".pdf", ".docx", ".html", ".htm", ".xml", ".md", ".txt",

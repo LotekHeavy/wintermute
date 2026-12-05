@@ -8,9 +8,21 @@ from pathlib import Path
 import pytest
 
 from wintermute.config import Settings, YAMLConfig, ensure_directories
-from wintermute.rag.db import delete_documents_by_ids, list_documents
-from wintermute.rag.indexer import DocumentIndexer, chunk_text, clean_embedded_blobs
+from wintermute.rag.db import (
+    add_tags_to_documents,
+    delete_documents_by_ids,
+    delete_documents_by_tag,
+    list_documents,
+    list_tags,
+)
+from wintermute.rag.indexer import (
+    DocumentIndexer,
+    chunk_text,
+    clean_embedded_blobs,
+    retag_existing_documents,
+)
 from wintermute.rag.retriever import HybridRetriever
+from wintermute.rag.tagger import derive_tags
 from wintermute.rag.web_ingest import WebIngestor
 from wintermute.tools.web_search import FetchedPage, extract_internal_links
 
@@ -182,3 +194,82 @@ def test_clean_embedded_blobs_strips_base64_and_truncates() -> None:
     assert "embedded base64 archive omitted" in cleaned
     assert "AAAA" not in cleaned
     assert len(clean_embedded_blobs("x" * 500, max_chars=100)) <= 120
+
+
+def test_derive_tags_folders_urls_extensions_and_rules(tmp_path: Path) -> None:
+    rules = {"security": ["exploit", "phrack"], "programming": ["python"]}
+    docs_root = tmp_path / "docs"
+    file_path = docs_root / "phrack" / "issue70" / "notes.py"
+    tags_file = derive_tags(
+        source_path=str(file_path),
+        title="Kernel Exploit",
+        file_ext=".py",
+        text="python script for phrack exploit analysis",
+        docs_root=docs_root,
+        tag_rules=rules,
+        extra_tags=["custom-tag"],
+    )
+    assert tags_file == "custom-tag,issue70,phrack,programming,python,security"
+
+    tags_url = derive_tags(
+        url="https://www.srf.ch/news/bnf/rss/1646",
+        title="SRF News",
+        text="Schweiz Bundesrat",
+        tag_rules={"news": ["bundesrat"]},
+    )
+    assert tags_url == "news,rss,srf,web"
+
+
+def test_rag_tagging_filter_manual_add_and_delete(tmp_path: Path) -> None:
+    settings = Settings(
+        wintermute_root=tmp_path,
+        wintermute_config_path=tmp_path / "app" / "config.yaml",
+        yaml_config=YAMLConfig(),
+    )
+    ensure_directories(settings)
+    (settings.docs_dir / "phrack").mkdir(parents=True, exist_ok=True)
+    (settings.docs_dir / "notes").mkdir(parents=True, exist_ok=True)
+
+    sec_file = settings.docs_dir / "phrack" / "issue1.txt"
+    sec_file.write_text(
+        "Phrack kernel buffer overflow exploit details and shellcode.",
+        encoding="utf-8",
+    )
+    py_file = settings.docs_dir / "notes" / "todo.md"
+    py_file.write_text(
+        "Python pytest guide for wintermute development.",
+        encoding="utf-8",
+    )
+
+    embedder = _FakeEmbedder()
+    indexer = DocumentIndexer(settings, embedder)  # type: ignore[arg-type]
+    report = indexer.ingest(use_gpu=False)
+    assert report.indexed == 2
+
+    all_tags = {item["tag"]: item["count"] for item in list_tags(settings.rag_db_path)}
+    assert all_tags["phrack"] == 1
+    assert all_tags["security"] == 1
+    assert all_tags["markdown"] == 1
+    assert all_tags["programming"] == 1
+
+    retriever = HybridRetriever(settings, embedder)  # type: ignore[arg-type]
+    sec_hits = retriever.search("details", top_k=5, tag="security")
+    assert len(sec_hits) == 1
+    assert "issue1.txt" in sec_hits[0].source_path
+
+    sec_docs = list_documents(settings.rag_db_path, tag="security")
+    assert len(sec_docs) == 1
+    sec_id = int(sec_docs[0]["id"])
+
+    updated = add_tags_to_documents(settings.rag_db_path, [sec_id], ["favorit"])
+    assert updated and "favorit" in updated[0]["tags"]
+
+    retag_res = retag_existing_documents(settings)
+    assert retag_res["total"] == 2
+    # Manual tag must be preserved after retag
+    sec_docs_after = list_documents(settings.rag_db_path, tag="favorit")
+    assert len(sec_docs_after) == 1
+
+    deleted = delete_documents_by_tag(settings.rag_db_path, "favorit")
+    assert deleted == [sec_id]
+    assert len(list_documents(settings.rag_db_path)) == 1
