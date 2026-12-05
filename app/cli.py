@@ -1393,6 +1393,10 @@ async def _chat_loop(core: WintermuteCore) -> None:
         except LLMServerUnavailableError as exc:
             console.print(f"[bold red]{exc}[/bold red]")
             history.pop()
+        except Exception as exc:
+            console.print(f"[bold red]Error: {type(exc).__name__}: {exc}[/bold red]")
+            if history and history[-1].get("role") == "user":
+                history.pop()
 
 
 @app.command()

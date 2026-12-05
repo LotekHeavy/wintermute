@@ -124,10 +124,15 @@ switch ($Action) {
         if (-not $NoChat) {
             Write-Host "`nLaunching Wintermute CLI Chat...`n" -ForegroundColor Cyan
             Push-Location $AppDir
+            $chatExit = 0
             try {
                 & $VenvPython cli.py chat
+                $chatExit = $LASTEXITCODE
             } finally {
                 Pop-Location
+            }
+            if ($chatExit -ne 0) {
+                exit $chatExit
             }
         }
     }

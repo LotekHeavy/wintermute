@@ -280,3 +280,82 @@ async def test_no_local_fs_or_shell_tools_exposed(tmp_path: Path) -> None:
     for removed in ("list_local_dir", "read_local_file", "write_sandbox_file"):
         res = json.loads(await registry.execute(removed, {"path": "."}))
         assert "Unknown tool" in res.get("error", "")
+
+
+@pytest.mark.asyncio
+async def test_run_agent_turn_truncates_oversized_tool_output_and_compacts_rss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    settings = Settings(
+        wintermute_root=tmp_path,
+        wintermute_config_path=tmp_path / "app" / "config.yaml",
+        yaml_config=YAMLConfig(),
+        llama_ctx_size=16384,
+        llama_parallel=2,
+    )
+    ensure_directories(settings)
+    core = WintermuteCore(settings=settings)
+    core.rss.add_feed("feed1", "https://example.com/1.xml")
+    core.rss.add_feed("feed2", "https://example.com/2.xml")
+
+    huge_items = [
+        {
+            "title": f"Item {i}",
+            "link": f"https://example.com/{i}",
+            "published": "2026-12-05",
+            "summary": "S" * 300,
+        }
+        for i in range(25)
+    ]
+
+    async def _fake_fetch_saved(feed_name=None, limit=25):
+        return {
+            "ok": True,
+            "feeds": [
+                {"name": "feed1", "url": "https://example.com/1.xml", "items": huge_items[:limit]},
+                {"name": "feed2", "url": "https://example.com/2.xml", "items": huge_items[:limit]},
+            ],
+        }
+
+    monkeypatch.setattr(core.rss, "fetch_saved", _fake_fetch_saved)
+    registry = ToolRegistry(core)
+    rss_json = await registry.execute("fetch_rss_feeds", {"limit": 25})
+    parsed = json.loads(rss_json)
+    assert len(parsed["feeds"][0]["items"]) == 8
+    assert len(parsed["feeds"][0]["items"][0]["summary"]) == 140
+
+    # Also verify run_agent_turn truncates oversized tool output to fit slot_ctx
+    seen_tool_lengths: list[int] = []
+
+    async def _fake_stream_chat(messages, decision, **kwargs):
+        if not any(m.get("role") == "tool" for m in messages):
+            yield ChatChunk(
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "web_search", "arguments": '{"query": "test"}'},
+                    }
+                ]
+            )
+            return
+        for m in messages:
+            if m.get("role") == "tool":
+                seen_tool_lengths.append(len(str(m.get("content", ""))))
+        yield ChatChunk(content="OK", stats=StreamStats(10.0, 20.0, 1, 50.0))
+
+    async def _huge_execute(self, name, arguments):
+        return "X" * 30000
+
+    monkeypatch.setattr(core.llm, "stream_chat", _fake_stream_chat)
+    monkeypatch.setattr(ToolRegistry, "execute", _huge_execute)
+
+    res = await core.run_agent_turn(
+        messages=[{"role": "user", "content": "was gibt es neues?"}],
+        web_mode="off",
+        enable_tools=True,
+    )
+    assert res.content == "OK"
+    assert seen_tool_lengths and seen_tool_lengths[0] <= 12100

@@ -560,6 +560,10 @@ class WintermuteCore:
         working_messages = list(prepared.messages)
         tool_events: list[ToolEvent] = []
         web_results = list(prepared.web_results)
+        slot_ctx = max(
+            2048,
+            self.settings.llama_ctx_size // max(1, self.settings.llama_parallel),
+        )
         last_stats = StreamStats(
             ttft_ms=None, total_ms=0.0, completion_tokens=0, tokens_per_second=0.0
         )
@@ -599,6 +603,28 @@ class WintermuteCore:
                         last_stats = ch.stats
             except LLMServerUnavailableError as exc:
                 err_txt = str(exc)
+                if "exceeds the available context size" in err_txt:
+                    trimmed_messages: list[dict[str, Any]] = []
+                    for msg in working_messages:
+                        if msg.get("role") == "tool":
+                            trimmed_messages.append(
+                                {
+                                    **msg,
+                                    "content": str(msg.get("content") or "")[:2000]
+                                    + "\n...[trimmed to fit context]",
+                                }
+                            )
+                        else:
+                            trimmed_messages.append(msg)
+                    content, reasoning, stats = await _stream_plain(trimmed_messages)
+                    return AgentTurnResult(
+                        prepared=prepared,
+                        content=content,
+                        reasoning=reasoning,
+                        stats=stats,
+                        tool_events=tool_events,
+                        web_results=web_results,
+                    )
                 if "HTTP 400" in err_txt or "HTTP 501" in err_txt:
                     content, reasoning, stats = await _stream_plain(prepared.messages)
                     return AgentTurnResult(
@@ -667,6 +693,17 @@ class WintermuteCore:
                 tool_events.append(evt)
                 if on_tool_event is not None:
                     on_tool_event(evt)
+
+                used_est = (
+                    sum(len(str(m.get("content") or "")) for m in working_messages) // 3
+                    + 1400
+                )
+                max_tool_chars = max(1500, min(12_000, (slot_ctx - used_est) * 3))
+                if len(result_str) > max_tool_chars:
+                    result_str = (
+                        result_str[:max_tool_chars]
+                        + "\n...[truncated to fit context window]"
+                    )
 
                 working_messages.append(
                     {

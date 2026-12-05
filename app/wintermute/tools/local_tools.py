@@ -550,11 +550,37 @@ class ToolRegistry:
             if name == "fetch_rss_feeds":
                 feed_name = arguments.get("feed_name")
                 lim = max(1, min(50, int(arguments.get("limit", 25))))
+                saved = self._core.rss.list_feeds()
+                if not feed_name and len(saved) > 1:
+                    lim = min(lim, 8)
                 res = await self._core.rss.fetch_saved(
                     feed_name=str(feed_name) if feed_name else None,
                     limit=lim,
                 )
-                return json.dumps(res)
+                if isinstance(res, dict) and isinstance(res.get("feeds"), list):
+                    compact_feeds = []
+                    for fd in res["feeds"]:
+                        compact_items = []
+                        for it in fd.get("items") or []:
+                            entry: dict[str, str] = {
+                                "title": str(it.get("title", "")),
+                                "published": str(it.get("published", "")),
+                                "link": str(it.get("link", "")),
+                            }
+                            summary = str(it.get("summary", "")).strip()
+                            if summary:
+                                entry["summary"] = summary[:140]
+                            compact_items.append(entry)
+                        compact_feeds.append(
+                            {
+                                "name": fd.get("name", ""),
+                                "url": fd.get("url", ""),
+                                "items": compact_items,
+                                **({"error": fd["error"]} if "error" in fd else {}),
+                            }
+                        )
+                    res = {**res, "feeds": compact_feeds}
+                return json.dumps(res, ensure_ascii=False)
 
             return json.dumps({"ok": False, "error": f"Unknown tool: {name}"})
         except Exception as exc:
