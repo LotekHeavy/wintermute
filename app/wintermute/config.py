@@ -151,6 +151,15 @@ class MCPServerConfig(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)
 
 
+class RSSConfig(BaseModel):
+    """Background RSS-to-RAG synchronization settings."""
+
+    auto_sync_enabled: bool = True
+    sync_interval_minutes: int = 60
+    limit_per_feed: int = 30
+    keep_days: int = 30
+
+
 class YAMLConfig(BaseModel):
     """Root structure of config.yaml."""
 
@@ -159,6 +168,7 @@ class YAMLConfig(BaseModel):
     agent: AgentConfig = Field(default_factory=AgentConfig)
     rag: RAGConfig = Field(default_factory=RAGConfig)
     web: WebConfig = Field(default_factory=WebConfig)
+    rss: RSSConfig = Field(default_factory=RSSConfig)
     mcp_servers: list[MCPServerConfig] = Field(default_factory=list)
 
 

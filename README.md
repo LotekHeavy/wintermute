@@ -85,7 +85,7 @@ Unterstützte Formate in `D:\Wintermute\docs\` (konfigurierbar über `rag.allowe
 ## 5. Interaktive CLI (`cli.py chat`) & Browser-Login
 
 - **Autonome Tools (`/tools`):** Ausschliesslich vordefinierte, sichere Tools (`get_system_metrics`, `get_weather`, `fetch_rss_feeds`, `search_local_rag`, `web_search`, `fetch_webpage`, `ingest_web_resources`, `python_calc`, `call_external_mcp`) werden bei Bedarf genutzt — **keine Shell-Ausführung** und **kein direkter Dateisystem-/Ordner-Zugriff** durch das LLM.
-- **Laufzeit-Kontext & RSS-Feeds:** Aktuelle lokale Uhrzeit/Datum/Zeitzone (CH) wird automatisch mitgegeben; RSS/Atom-Feeds über `/rss-add <name> <url>`, `/rss-list`, `/rss-delete`, `/rss` verwalten (oder `D:\Wintermute\app\examples\rss_feeds.example.json` nach `D:\Wintermute\data\rss_feeds.json` kopieren), per `/rss-sync [name]` (bzw. `cli.py rss-sync`) inkrementell auf CPU ins RAG synchronisieren und per `/rss-prune <tage>` bereinigen.
+- **Laufzeit-Kontext & RSS-Feeds:** Aktuelle lokale Uhrzeit/Datum/Zeitzone (CH) wird automatisch mitgegeben; RSS/Atom-Feeds über `/rss-add <name> <url>`, `/rss-list`, `/rss-delete`, `/rss` verwalten (oder `D:\Wintermute\app\examples\rss_feeds.example.json` nach `D:\Wintermute\data\rss_feeds.json` kopieren). Der Hintergrund-Dienst `api_mcp_server.py` synchronisiert aktive Feeds automatisch alle 60 Minuten auf CPU ins RAG und räumt Einträge >30 Tage auf (`rss:` in `app\config.yaml`); manuell jederzeit via `/rss-sync [name]` und `/rss-prune <tage>`.
 - **Smart-Web (`/web [on|off|auto]`):** Standardmässig `auto` (0-ms-Heuristik).
 - **Eingeloggte & SPA-Webseiten:**
   ```powershell

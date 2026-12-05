@@ -96,6 +96,12 @@ web:
   max_file_size_mb: 100
   max_total_extract_mb: 500
 
+rss:
+  auto_sync_enabled: true
+  sync_interval_minutes: 60
+  limit_per_feed: 30
+  keep_days: 30
+
 mcp_servers:
   - name: opencaselaw
     url: https://mcp.opencaselaw.ch

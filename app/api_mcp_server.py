@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from datetime import datetime
 from typing import Any
 
 import uvicorn
@@ -100,10 +102,62 @@ def _verify_bearer(authorization: str | None = Header(default=None)) -> None:
         )
 
 
+async def _run_rss_sync_once(core: WintermuteCore) -> dict[str, Any]:
+    """Run one incremental RSS-to-RAG sync + optional retention prune."""
+    if not core.rss.list_feeds():
+        return {"skipped": True}
+    rss_cfg = core.settings.yaml_config.rss
+    rep = await core.sync_rss_to_rag(limit_per_feed=rss_cfg.limit_per_feed)
+    pruned = core.prune_rss_rag(rss_cfg.keep_days) if rss_cfg.keep_days > 0 else []
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    print(
+        f"[{ts}] [RSS Auto-Sync] feeds={rep.feeds_checked}, added={rep.items_added}, "
+        f"skipped={rep.items_skipped}, pruned={len(pruned)}",
+        flush=True,
+    )
+    if rep.errors:
+        print(f"[{ts}] [RSS Auto-Sync] warnings={rep.errors}", flush=True)
+    return {
+        "skipped": False,
+        "feeds": rep.feeds_checked,
+        "added": rep.items_added,
+        "skipped_items": rep.items_skipped,
+        "pruned": len(pruned),
+        "errors": rep.errors,
+    }
+
+
+async def _rss_auto_sync_loop(initial_delay_seconds: float = 15.0) -> None:
+    """Periodically sync saved RSS feeds into local RAG on CPU."""
+    await asyncio.sleep(initial_delay_seconds)
+    while True:
+        interval_min = 60
+        try:
+            core = WintermuteCore()
+            interval_min = max(1, core.settings.yaml_config.rss.sync_interval_minutes)
+            await _run_rss_sync_once(core)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            print(f"[{ts}] [RSS Auto-Sync] error={type(exc).__name__}: {exc}", flush=True)
+        await asyncio.sleep(interval_min * 60)
+
+
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
+    sync_task: asyncio.Task[None] | None = None
     async with mcp.session_manager.run():
-        yield
+        if settings.yaml_config.rss.auto_sync_enabled:
+            sync_task = asyncio.create_task(_rss_auto_sync_loop())
+        try:
+            yield
+        finally:
+            if sync_task is not None:
+                sync_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await sync_task
 
 
 app = FastAPI(
