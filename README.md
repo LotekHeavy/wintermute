@@ -35,7 +35,7 @@ Das Skript:
 ## 3. Persönlicher System-Prompt (git-ignoriert)
 
 - Standard-Prompt steht in `D:\Wintermute\app\config.yaml` (`llm.system_prompt`).
-- Persönliche Daten/Präferenzen gehören in `D:\Wintermute\app\system_prompt.local.txt` — wird automatisch geladen und durch `.gitignore` (`*.local.txt`) von Git ausgeschlossen.
+- Persönliche Daten/Präferenzen gehören in `D:\Wintermute\app\system_prompt.local.txt` — Vorlage: `D:\Wintermute\app\system_prompt.local.txt.example` einfach kopieren und anpassen. Die lokale Datei wird automatisch geladen und durch `.gitignore` (`*.local.txt`) von Git ausgeschlossen.
 
 ## 4. Lokales RAG indexieren (CPU vs. `--gpu-embed`)
 
@@ -54,7 +54,7 @@ Unterstützte Formate in `D:\Wintermute\docs\`: `.pdf`, `.docx`, `.html`, `.htm`
 ## 5. Interaktive CLI (`cli.py chat`) & Browser-Login
 
 - **Autonome Tools (`/tools`):** Read-Only-Tools (`get_system_metrics`, `get_weather`, `fetch_rss_feeds`, `search_local_rag`, `web_search`, `fetch_webpage`, `ingest_web_resources`, `python_calc`, `read_local_file`, `list_local_dir`, `call_external_mcp`) werden bei Bedarf automatisch genutzt (keine Shell-Ausführung).
-- **Laufzeit-Kontext & RSS-Feeds:** Aktuelle lokale Uhrzeit/Datum/Zeitzone (CH) wird automatisch mitgegeben; RSS/Atom-Feeds über `/rss-add <name> <url>`, `/rss-list`, `/rss-delete`, `/rss` verwalten und im Chat direkt abfragen.
+- **Laufzeit-Kontext & RSS-Feeds:** Aktuelle lokale Uhrzeit/Datum/Zeitzone (CH) wird automatisch mitgegeben; RSS/Atom-Feeds über `/rss-add <name> <url>`, `/rss-list`, `/rss-delete`, `/rss` verwalten (oder `D:\Wintermute\app\examples\rss_feeds.example.json` nach `D:\Wintermute\data\rss_feeds.json` kopieren) und im Chat direkt abfragen.
 - **Smart-Web (`/web [on|off|auto]`):** Standardmässig `auto` (0-ms-Heuristik).
 - **Eingeloggte & SPA-Webseiten:**
   ```powershell
@@ -62,7 +62,7 @@ Unterstützte Formate in `D:\Wintermute\docs\`: `.pdf`, `.docx`, `.html`, `.htm`
   ```
   Danach im Chat: `/save-rag -b https://meineseite.ch/bereich` (nutzt das persistente Profil unter `D:\Wintermute\data\browser_profile\`).
 - **Unterseiten-Crawl (Depth 1, ohne `robots.txt`) & RAG-Verwaltung:**
-  `/save-rag --depth 1 <url>`, `/ingest-url [--ext .tar.gz] <url>` (bzw. `cli.py ingest-url <url> [--gpu-embed]` zum Herunterladen, Entpacken & Indexieren beliebiger Dokumente/Archive), `/rag-list`, `/rag-delete <id...>`, `/rag-refresh [-b] [id...]` (manueller Abruf per SHA-256-Diff).
+  `/save-rag --depth 1 <url>`, `/ingest-url [--ext .tar.gz] <url>` (bzw. `cli.py ingest-url <url> [--gpu-embed]` zum Herunterladen, Entpacken & Indexieren beliebiger Dokumente/Archive), `/rag-list [tag]`, `/rag-tags`, `/rag-tag <id...> +<tag...>`, `/rag-retag`, `/rag-delete <id... | --tag <tag> | all>`, `/rag-refresh [-b] [id...]` (manueller Abruf per SHA-256-Diff).
 - **Relevanz-Filter & Optionales CPU-Reranking:** `rag.min_rrf_score` in `config.yaml` filtert schwache Treffer; optional `rag.rerank_enabled: true` (`BAAI/bge-reranker-v2-m3-int8` auf CPU).
 - **Chat-Verwaltung:** `/new`, `/chats` (`/list`), `/load <nr|id>`, `/save [titel]`, `/delete <nr...|all>`, Auto-Save beim `/exit`.
 - **Hintergrund-Job (max. 1 aktiv):** `/bg <prompt>` (speichert Ergebnis unter `/chats`), `/bg-ingest <url>` (CPU-Ingest im Hintergrund), `/jobs`, `/job-cancel`.

@@ -1,0 +1,14 @@
+[
+  {
+    "name": "srf-news",
+    "url": "https://www.srf.ch/news/bnf/rss/1646"
+  },
+  {
+    "name": "sky-world",
+    "url": "https://feeds.skynews.com/feeds/rss/world.xml"
+  },
+  {
+    "name": "hacker-news",
+    "url": "https://hnrss.org/frontpage"
+  }
+]
