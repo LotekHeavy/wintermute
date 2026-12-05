@@ -11,6 +11,7 @@ from wintermute.client import ChatChunk, StreamStats
 from wintermute.config import Settings, YAMLConfig, ensure_directories
 from wintermute.core import WintermuteCore
 from wintermute.tools.local_tools import (
+    ToolRegistry,
     fetch_weather,
     get_system_metrics,
     list_local_dir,
@@ -270,3 +271,56 @@ async def test_fetch_weather_open_meteo_mocked(monkeypatch: pytest.MonkeyPatch) 
     assert wx["location"] == "Zumikon, CH"
     assert wx["temperature_c"] == 3.5
     assert wx["condition"] == "Partly cloudy"
+
+
+@pytest.mark.asyncio
+async def test_local_fs_tools_disabled_by_default_and_jailed_to_sandbox(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    settings = Settings(
+        wintermute_root=tmp_path,
+        wintermute_config_path=tmp_path / "app" / "config.yaml",
+        yaml_config=YAMLConfig(),
+    )
+    ensure_directories(settings)
+    (settings.app_dir / "config.yaml").write_text("secret_cfg: true", encoding="utf-8")
+    (settings.sandbox_dir / "hello.txt").write_text("sandbox ok", encoding="utf-8")
+
+    core = WintermuteCore(settings=settings)
+    registry = ToolRegistry(core)
+    tool_names = {t["function"]["name"] for t in registry.openai_tools()}
+    assert "read_local_file" not in tool_names
+    assert "list_local_dir" not in tool_names
+
+    disabled_res = json.loads(
+        await registry.execute("list_local_dir", {"path": "."})
+    )
+    assert "error" in disabled_res
+    assert "disabled" in disabled_res["error"].lower()
+
+    # Enable local FS tools -> still strictly jailed to workspace/ sandbox
+    settings.yaml_config.agent.allow_local_fs_tools = True
+    enabled_names = {t["function"]["name"] for t in registry.openai_tools()}
+    assert "read_local_file" in enabled_names
+    assert "list_local_dir" in enabled_names
+
+    listed = json.loads(await registry.execute("list_local_dir", {"path": "."}))
+    assert listed["entries"] == ["hello.txt"]
+
+    read_ok = json.loads(
+        await registry.execute("read_local_file", {"path": "hello.txt"})
+    )
+    assert read_ok["content"] == "sandbox ok"
+
+    # Traversal out of workspace/ into app/ must be blocked
+    escaped = json.loads(
+        await registry.execute("read_local_file", {"path": "../app/config.yaml"})
+    )
+    assert "error" in escaped
+
+    # Reserved Wintermute directory cannot be configured as sandbox_dir
+    settings.yaml_config.agent.sandbox_dir = "app"
+    with pytest.raises(ValueError):
+        _ = settings.sandbox_dir

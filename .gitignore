@@ -22,6 +22,7 @@ app/system_prompt.local.txt
 *.sqlite-shm
 /data/
 /docs/
+/workspace/
 **/.cache/
 
 # Python & Virtual Environments

@@ -427,34 +427,6 @@ class ToolRegistry:
             {
                 "type": "function",
                 "function": {
-                    "name": "read_local_file",
-                    "description": "Read a local project or docs file under D:\\Wintermute (secrets blocked).",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "path": {"type": "string", "description": "Relative or absolute path under D:\\Wintermute"},
-                        },
-                        "required": ["path"],
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "list_local_dir",
-                    "description": "List files and folders inside D:\\Wintermute.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "path": {"type": "string", "default": "."},
-                        },
-                        "required": [],
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
                     "name": "call_external_mcp",
                     "description": "Invoke a tool on a configured external MCP server (e.g. opencaselaw for Swiss law).",
                     "parameters": {
@@ -529,6 +501,48 @@ class ToolRegistry:
             },
         ]
 
+        if self._core.settings.yaml_config.agent.allow_local_fs_tools:
+            tools.extend(
+                [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "read_local_file",
+                            "description": (
+                                "Read a file inside the isolated sandbox directory (workspace/) only; "
+                                "application, config, and system folders are blocked."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "path": {
+                                        "type": "string",
+                                        "description": "Relative path inside the isolated sandbox directory",
+                                    },
+                                },
+                                "required": ["path"],
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "list_local_dir",
+                            "description": (
+                                "List files and folders inside the isolated sandbox directory (workspace/) only."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "path": {"type": "string", "default": "."},
+                                },
+                                "required": [],
+                            },
+                        },
+                    },
+                ]
+            )
+
         return tools
 
     async def execute(self, name: str, arguments: dict[str, Any]) -> str:
@@ -581,15 +595,27 @@ class ToolRegistry:
                 )
 
             if name == "read_local_file":
+                if not self._core.settings.yaml_config.agent.allow_local_fs_tools:
+                    return json.dumps(
+                        {
+                            "error": "Local filesystem tools are disabled (agent.allow_local_fs_tools=false)."
+                        }
+                    )
                 content = read_local_file(
-                    self._core.settings.wintermute_root,
+                    self._core.settings.sandbox_dir,
                     str(arguments.get("path", "")),
                 )
                 return json.dumps({"content": content})
 
             if name == "list_local_dir":
+                if not self._core.settings.yaml_config.agent.allow_local_fs_tools:
+                    return json.dumps(
+                        {
+                            "error": "Local filesystem tools are disabled (agent.allow_local_fs_tools=false)."
+                        }
+                    )
                 entries = list_local_dir(
-                    self._core.settings.wintermute_root,
+                    self._core.settings.sandbox_dir,
                     str(arguments.get("path", ".")),
                 )
                 return json.dumps({"entries": entries})
