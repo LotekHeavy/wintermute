@@ -64,8 +64,6 @@ class AgentConfig(BaseModel):
     enable_tools: bool = True
     max_tool_rounds: int = 4
     auto_compact_threshold: float = 0.75
-    allow_local_fs_tools: bool = False
-    sandbox_dir: str = "workspace"
 
 
 class RAGConfig(BaseModel):
@@ -264,31 +262,6 @@ class Settings(BaseSettings):
         return self.data_dir / "skills_state.json"
 
     @property
-    def sandbox_dir(self) -> Path:
-        """Isolated sandbox directory for local FS tools; blocks reserved Wintermute dirs."""
-        raw = (self.yaml_config.agent.sandbox_dir or "workspace").strip()
-        resolved = resolve_safe_path(self.wintermute_root, raw)
-        reserved = {
-            self.wintermute_root.resolve(),
-            self.app_dir.resolve(),
-            self.data_dir.resolve(),
-            self.logs_dir.resolve(),
-            self.rag_dir.resolve(),
-            self.models_dir.resolve(),
-            (self.wintermute_root / "llama.cpp").resolve(),
-            (self.wintermute_root / ".git").resolve(),
-        }
-        if resolved.resolve() in reserved or any(
-            resolved.resolve().is_relative_to(r)
-            for r in reserved
-            if r != self.wintermute_root.resolve()
-        ):
-            raise ValueError(
-                f"agent.sandbox_dir must be a dedicated folder, not reserved path: {raw}"
-            )
-        return resolved
-
-    @property
     def start_script_path(self) -> Path:
         return self.app_dir / "start_server.ps1"
 
@@ -332,7 +305,6 @@ def ensure_directories(settings: Settings) -> None:
         settings.playwright_browsers_dir,
         settings.logs_dir,
         settings.local_skills_dir,
-        settings.sandbox_dir,
     ):
         directory.mkdir(parents=True, exist_ok=True)
 

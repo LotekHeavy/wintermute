@@ -12,16 +12,9 @@ from wintermute.config import Settings, YAMLConfig, ensure_directories
 from wintermute.core import WintermuteCore
 from wintermute.tools.local_tools import (
     ToolRegistry,
-    delete_sandbox_path,
-    edit_sandbox_file,
     fetch_weather,
     get_system_metrics,
-    list_local_dir,
-    mkdir_sandbox_dir,
     python_calc,
-    read_local_file,
-    rename_sandbox_path,
-    write_sandbox_file,
 )
 from wintermute.tools.rss import RSSFeedManager, parse_feed_xml
 from wintermute.tools.web_search import FetchedPage, _validate_http_url
@@ -40,26 +33,6 @@ def test_python_calc_safe_and_blocks_unsafe() -> None:
         python_calc("__import__('os').system('echo hi')")
     with pytest.raises(ValueError):
         python_calc("2 ** 5000")
-
-
-def test_local_file_and_dir_block_secrets_and_traversal(tmp_path: Path) -> None:
-    (tmp_path / "app").mkdir(parents=True)
-    (tmp_path / "app" / "notes.txt").write_text("hello wintermute", encoding="utf-8")
-    (tmp_path / "app" / ".env").write_text("API_BEARER_TOKEN=secret", encoding="utf-8")
-    (tmp_path / "app" / "system_prompt.local.txt").write_text("private", encoding="utf-8")
-
-    assert read_local_file(tmp_path, "app/notes.txt") == "hello wintermute"
-    entries = list_local_dir(tmp_path, "app")
-    assert "notes.txt" in entries
-    assert ".env" not in entries
-    assert "system_prompt.local.txt" not in entries
-
-    with pytest.raises(PermissionError):
-        read_local_file(tmp_path, "app/.env")
-    with pytest.raises(PermissionError):
-        read_local_file(tmp_path, "app/system_prompt.local.txt")
-    with pytest.raises(ValueError):
-        read_local_file(tmp_path, "../outside.txt")
 
 
 def test_get_system_metrics_returns_cpu_and_ram() -> None:
@@ -279,62 +252,7 @@ async def test_fetch_weather_open_meteo_mocked(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.asyncio
-async def test_local_fs_tools_disabled_by_default_and_jailed_to_sandbox(
-    tmp_path: Path,
-) -> None:
-    import json
-
-    settings = Settings(
-        wintermute_root=tmp_path,
-        wintermute_config_path=tmp_path / "app" / "config.yaml",
-        yaml_config=YAMLConfig(),
-    )
-    ensure_directories(settings)
-    (settings.app_dir / "config.yaml").write_text("secret_cfg: true", encoding="utf-8")
-    (settings.sandbox_dir / "hello.txt").write_text("sandbox ok", encoding="utf-8")
-
-    core = WintermuteCore(settings=settings)
-    registry = ToolRegistry(core)
-    tool_names = {t["function"]["name"] for t in registry.openai_tools()}
-    assert "read_local_file" not in tool_names
-    assert "list_local_dir" not in tool_names
-
-    disabled_res = json.loads(
-        await registry.execute("list_local_dir", {"path": "."})
-    )
-    assert "error" in disabled_res
-    assert "disabled" in disabled_res["error"].lower()
-
-    # Enable local FS tools -> still strictly jailed to workspace/ sandbox
-    settings.yaml_config.agent.allow_local_fs_tools = True
-    enabled_names = {t["function"]["name"] for t in registry.openai_tools()}
-    assert "read_local_file" in enabled_names
-    assert "list_local_dir" in enabled_names
-
-    listed = json.loads(await registry.execute("list_local_dir", {"path": "."}))
-    assert listed["entries"] == ["hello.txt"]
-
-    read_ok = json.loads(
-        await registry.execute("read_local_file", {"path": "hello.txt"})
-    )
-    assert read_ok["content"] == "sandbox ok"
-
-    # Traversal out of workspace/ into app/ must be blocked
-    escaped = json.loads(
-        await registry.execute("read_local_file", {"path": "../app/config.yaml"})
-    )
-    assert "error" in escaped
-
-    # Reserved Wintermute directory cannot be configured as sandbox_dir
-    settings.yaml_config.agent.sandbox_dir = "app"
-    with pytest.raises(ValueError):
-        _ = settings.sandbox_dir
-
-
-@pytest.mark.asyncio
-async def test_sandbox_crud_and_symlink_blocking(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_no_local_fs_or_shell_tools_exposed(tmp_path: Path) -> None:
     import json
 
     settings = Settings(
@@ -346,88 +264,19 @@ async def test_sandbox_crud_and_symlink_blocking(
     core = WintermuteCore(settings=settings)
     registry = ToolRegistry(core)
 
-    # Disabled by default -> CRUD tools hidden and blocked
-    disabled_names = {t["function"]["name"] for t in registry.openai_tools()}
-    for tool in (
-        "write_sandbox_file",
-        "edit_sandbox_file",
-        "mkdir_sandbox_dir",
-        "rename_sandbox_path",
-        "delete_sandbox_path",
-    ):
-        assert tool not in disabled_names
-        res = json.loads(await registry.execute(tool, {"path": "x"}))
-        assert "error" in res
+    names = {t["function"]["name"] for t in registry.openai_tools()}
+    assert names == {
+        "get_system_metrics",
+        "search_local_rag",
+        "web_search",
+        "fetch_webpage",
+        "python_calc",
+        "call_external_mcp",
+        "ingest_web_resources",
+        "get_weather",
+        "fetch_rss_feeds",
+    }
 
-    # Enable sandbox FS tools
-    settings.yaml_config.agent.allow_local_fs_tools = True
-    enabled_names = {t["function"]["name"] for t in registry.openai_tools()}
-    for tool in (
-        "write_sandbox_file",
-        "edit_sandbox_file",
-        "mkdir_sandbox_dir",
-        "rename_sandbox_path",
-        "delete_sandbox_path",
-    ):
-        assert tool in enabled_names
-
-    # mkdir + write + edit + rename + list + delete
-    mk = json.loads(await registry.execute("mkdir_sandbox_dir", {"path": "hello"}))
-    assert mk["ok"] is True
-    assert mk["path"] == "hello"
-
-    wr = json.loads(
-        await registry.execute(
-            "write_sandbox_file",
-            {"path": "hello/note.txt", "content": "alpha beta"},
-        )
-    )
-    assert wr["ok"] is True
-
-    ed = json.loads(
-        await registry.execute(
-            "edit_sandbox_file",
-            {"path": "hello/note.txt", "old_text": "beta", "new_text": "gamma"},
-        )
-    )
-    assert ed["replacements"] == 1
-    assert read_local_file(settings.sandbox_dir, "hello/note.txt") == "alpha gamma"
-
-    rn = json.loads(
-        await registry.execute(
-            "rename_sandbox_path",
-            {"src": "hello/note.txt", "dst": "hello/renamed.txt"},
-        )
-    )
-    assert rn["to"] == "hello/renamed.txt"
-    assert list_local_dir(settings.sandbox_dir, "hello") == ["renamed.txt"]
-
-    dl_file = json.loads(
-        await registry.execute("delete_sandbox_path", {"path": "hello/renamed.txt"})
-    )
-    assert dl_file["deleted"] == "hello/renamed.txt"
-    dl_dir = json.loads(
-        await registry.execute("delete_sandbox_path", {"path": "hello"})
-    )
-    assert dl_dir["deleted"] == "hello"
-
-    # Drive letters, ADS, traversal, and root deletion must all fail
-    for bad_path in ("../app/x.txt", r"C:\Windows\win.ini", "note.txt:ads", "."):
-        err = json.loads(
-            await registry.execute(
-                "write_sandbox_file", {"path": bad_path, "content": "nope"}
-            )
-        )
-        assert "error" in err
-
-    # Symlink / junction guard blocks access even if a symlink exists in workspace
-    link_target = settings.sandbox_dir / "link_dir"
-    link_target.mkdir()
-    monkeypatch.setattr(
-        "wintermute.tools.local_tools._is_reparse_or_symlink",
-        lambda p: p.name == "link_dir",
-    )
-    with pytest.raises(PermissionError):
-        read_local_file(settings.sandbox_dir, "link_dir/secret.txt")
-    with pytest.raises(PermissionError):
-        delete_sandbox_path(settings.sandbox_dir, "link_dir", recursive=True)
+    for removed in ("list_local_dir", "read_local_file", "write_sandbox_file"):
+        res = json.loads(await registry.execute(removed, {"path": "."}))
+        assert "Unknown tool" in res.get("error", "")

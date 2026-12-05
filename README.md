@@ -84,7 +84,7 @@ Unterstützte Formate in `D:\Wintermute\docs\` (konfigurierbar über `rag.allowe
 
 ## 5. Interaktive CLI (`cli.py chat`) & Browser-Login
 
-- **Autonome Tools (`/tools`):** Read-Only-Tools (`get_system_metrics`, `get_weather`, `fetch_rss_feeds`, `search_local_rag`, `web_search`, `fetch_webpage`, `ingest_web_resources`, `python_calc`, `call_external_mcp`) werden bei Bedarf automatisch genutzt (keine Shell-Ausführung). Für Dateien/Ordner in der isolierten Sandbox `D:\Wintermute\workspace\` stehen `list_local_dir`, `read_local_file`, `write_sandbox_file`, `edit_sandbox_file`, `mkdir_sandbox_dir`, `rename_sandbox_path` und `delete_sandbox_path` zur Verfügung (`agent.allow_local_fs_tools: true` in `app/config.yaml`, zum Deaktivieren auf `false` setzen; Zugriffe ausserhalb von `workspace/`, Symlinks/Junctions, Laufwerksbuchstaben und ADS werden strikt geblockt).
+- **Autonome Tools (`/tools`):** Ausschliesslich vordefinierte, sichere Tools (`get_system_metrics`, `get_weather`, `fetch_rss_feeds`, `search_local_rag`, `web_search`, `fetch_webpage`, `ingest_web_resources`, `python_calc`, `call_external_mcp`) werden bei Bedarf genutzt — **keine Shell-Ausführung** und **kein direkter Dateisystem-/Ordner-Zugriff** durch das LLM.
 - **Laufzeit-Kontext & RSS-Feeds:** Aktuelle lokale Uhrzeit/Datum/Zeitzone (CH) wird automatisch mitgegeben; RSS/Atom-Feeds über `/rss-add <name> <url>`, `/rss-list`, `/rss-delete`, `/rss` verwalten (oder `D:\Wintermute\app\examples\rss_feeds.example.json` nach `D:\Wintermute\data\rss_feeds.json` kopieren) und im Chat direkt abfragen.
 - **Smart-Web (`/web [on|off|auto]`):** Standardmässig `auto` (0-ms-Heuristik).
 - **Eingeloggte & SPA-Webseiten:**
@@ -135,7 +135,7 @@ Konkrete Anweisungen und Prüfregeln für das Modell...
 |---|---|---|
 | `app/.env.example` | Pfade, Ports, `API_BEARER_TOKEN` | Wird durch `setup_venv.ps1` nach `app/.env` kopiert (git-ignoriert) |
 | `app/system_prompt.local.txt.example` | Persönlicher System-Prompt-Override | Nach `app/system_prompt.local.txt` kopieren (git-ignoriert) |
-| `app/config.yaml` | Modell-Routing, RAG, `tag_rules`, Sandbox, MCP | Versioniert im Repo |
+| `app/config.yaml` | Modell-Routing, RAG, `tag_rules`, MCP | Versioniert im Repo |
 | `app/examples/rss_feeds.example.json` | Beispiel-RSS-Feeds | Nach `data/rss_feeds.json` kopieren oder per `/rss-add` |
 | `app/examples/mcp_servers.example.yaml` | Externe MCP-Server-Vorlage | In `app/config.yaml` unter `mcp_servers:` übernehmen |
 | `app/examples/continue_config.yaml` | Continue-IDE-Konfiguration | Proxy-Anbindung an `127.0.0.1:8081/v1` |
