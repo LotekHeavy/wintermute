@@ -49,6 +49,7 @@ SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
     ("/bg", "Run 1 background agent task"),
     ("/bg-ingest", "Run 1 background CPU web/archive ingest"),
     ("/jobs", "Show background job status"),
+    ("/job-open", "Attach to running job or load finished job chat"),
     ("/job-cancel", "Cancel active background job"),
     ("/exit", "Auto-save & exit chat"),
 )

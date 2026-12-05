@@ -249,6 +249,7 @@ def _print_help() -> None:
     table.add_row("/bg <prompt>", "Run 1 background agent task (auto-saves to /chats)")
     table.add_row("/bg-ingest [--ext .tar.gz] <url>", "Run 1 background CPU web-resource/archive ingest")
     table.add_row("/jobs", "Show status of background job (max 1 active)")
+    table.add_row("/job-open [id]", "Attach live to active job or load finished job into chat")
     table.add_row("/job-cancel", "Cancel the currently running background job")
     table.add_row("/chats | /list", "List saved chats with date/time, title, and message count")
     table.add_row("/load <nr | id>", "Auto-save current chat and load a saved chat")
@@ -510,6 +511,54 @@ async def _chat_loop(core: WintermuteCore) -> None:
                     detail = j.result_summary or j.error or j.progress
                     table.add_row(j.id, j.kind, j.status, detail[:60], j.description[:40])
                 console.print(table)
+                continue
+            if cmd == "/job-open":
+                job = job_manager.get_job(arg or None)
+                if job is None:
+                    console.print("[deck.meta]No matching background job found.[/deck.meta]")
+                    continue
+                if job.status == "running":
+                    try:
+                        with Live(
+                            Text(f"◈ BG JOB [{job.id}] :: {job.progress} (Ctrl+C to detach)", style="bright_cyan"),
+                            console=console,
+                            refresh_per_second=8,
+                            vertical_overflow="visible",
+                        ) as live:
+                            await job_manager.wait_for_active(
+                                on_progress=lambda p: live.update(
+                                    Text(f"◈ BG JOB [{job.id}] :: {p} (Ctrl+C to detach)", style="bright_cyan")
+                                )
+                            )
+                    except (asyncio.CancelledError, KeyboardInterrupt):
+                        console.print(f"\n[deck.meta]Detached from job [{job.id}] (still running in background).[/deck.meta]")
+                        continue
+
+                if job.status == "done" and job.saved_session_id:
+                    if history and current_session_id != job.saved_session_id:
+                        await _autosave_current()
+                    loaded = core.sessions.load_session(job.saved_session_id)
+                    history.clear()
+                    history.extend(loaded.messages)
+                    pending_files.clear()
+                    current_session_id = loaded.id
+                    current_session_title = loaded.title
+                    console.print(
+                        f"[deck.ok]✓ LOADED BG SESSION ::[/deck.ok] '{loaded.title}' "
+                        f"({format_display_datetime(loaded.updated_at)})"
+                    )
+                    for msg in loaded.messages:
+                        if msg.get("role") == "assistant":
+                            reply_txt = str(msg.get("content", ""))
+                            last_reply = reply_txt
+                            console.print(Markdown(reply_txt))
+                    console.print(Rule(style="deck.rule"))
+                elif job.status == "done":
+                    console.print(f"[deck.ok]✓ BG JOB [{job.id}] ::[/deck.ok] {job.result_summary}")
+                elif job.status == "failed":
+                    console.print(f"[deck.err]✗ BG JOB [{job.id}] FAILED ::[/deck.err] {job.error}")
+                else:
+                    console.print(f"[deck.warn]◈ BG JOB [{job.id}] ::[/deck.warn] {job.status}")
                 continue
             if cmd == "/job-cancel":
                 if job_manager.cancel_running():

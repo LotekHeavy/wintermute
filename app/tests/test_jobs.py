@@ -90,3 +90,37 @@ async def test_cancel_running_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert mgr.cancel_running() is True
     await asyncio.sleep(0.05)
     assert job.status == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_get_job_and_wait_for_active(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = Settings(
+        wintermute_root=tmp_path,
+        wintermute_config_path=tmp_path / "app" / "config.yaml",
+        yaml_config=YAMLConfig(),
+    )
+    ensure_directories(settings)
+    core = WintermuteCore(settings=settings)
+
+    async def _quick_ingest(*args, **kwargs):
+        cb = kwargs.get("on_progress")
+        if cb:
+            cb("DOWNLOAD [1/1]")
+        await asyncio.sleep(0.03)
+        from wintermute.rag.resource_ingest import ResourceIngestReport
+
+        return ResourceIngestReport(source_url="https://example.com", downloaded=1, indexed=1, chunks_added=2)
+
+    monkeypatch.setattr(core, "ingest_web_resources", _quick_ingest)
+    mgr = BackgroundJobManager(core)
+    job = mgr.start_ingest_job("https://example.com")
+    assert mgr.get_job(job.id[:4]) is job
+    assert mgr.get_job() is job
+
+    seen: list[str] = []
+    finished = await mgr.wait_for_active(poll_interval=0.01, on_progress=seen.append)
+    assert finished is job
+    assert job.status == "done"
+    assert any("DOWNLOAD" in p or "COMPLETE" in p for p in seen)

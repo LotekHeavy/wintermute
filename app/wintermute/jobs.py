@@ -59,6 +59,39 @@ class BackgroundJobManager:
         """Return all recorded jobs, newest first."""
         return list(reversed(list(self._jobs.values())))
 
+    def get_job(self, job_id: str | None = None) -> BackgroundJob | None:
+        """Return a job by exact/prefix ID, or the most recent job if omitted."""
+        if not self._jobs:
+            return None
+        if not job_id:
+            return self.list_jobs()[0]
+        needle = job_id.strip().lower()
+        if needle in self._jobs:
+            return self._jobs[needle]
+        for j in self.list_jobs():
+            if j.id.lower().startswith(needle):
+                return j
+        return None
+
+    async def wait_for_active(
+        self,
+        poll_interval: float = 0.2,
+        on_progress: Callable[[str], None] | None = None,
+    ) -> BackgroundJob | None:
+        """Wait for the active background job, emitting progress until completion."""
+        job = self.get_active_job()
+        if job is None:
+            return None
+        last_prog = ""
+        while self._active_task and not self._active_task.done():
+            if on_progress is not None and job.progress != last_prog:
+                last_prog = job.progress
+                on_progress(job.progress)
+            await asyncio.sleep(poll_interval)
+        if on_progress is not None and job.progress != last_prog:
+            on_progress(job.progress)
+        return job
+
     def cancel_running(self) -> bool:
         """Cancel the currently running background job if any."""
         if self._active_task and not self._active_task.done():
