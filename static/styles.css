@@ -720,6 +720,7 @@ html, body {
 }
 
 .composer-card {
+  position: relative;
   max-width: var(--reading-w);
   margin: 0 auto;
   background: var(--surface);
@@ -736,28 +737,7 @@ html, body {
   border-color: var(--border-strong);
 }
 
-.mobile-params-row {
-  display: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.params-toggle-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: var(--radius-btn);
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text-muted);
-  font-size: 0.8rem;
-  font-family: var(--mono);
-  cursor: pointer;
-}
-
-.params-bar {
+.composer-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -765,6 +745,66 @@ html, body {
   padding-bottom: 8px;
   border-bottom: 1px solid var(--border);
   font-size: 0.78rem;
+}
+
+.advanced-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.advanced-dot[hidden] { display: none; }
+
+.advanced-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: min(92vw, 400px);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 12px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 35;
+}
+
+.advanced-menu[hidden] { display: none; }
+
+.advanced-menu-title {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.advanced-menu-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.advanced-menu-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tool-detail-box {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-btn);
+  border: 1px solid var(--border);
+  background: #161920;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .param-group {
@@ -1137,10 +1177,6 @@ html, body {
   .msg-row.user .msg-bubble { max-width: 92%; }
   .msg-bubble { padding: 11px 13px; }
 
-  .mobile-params-row { display: flex; }
-  .params-bar { display: none; }
-  .params-bar.open { display: flex; }
-
   #promptInput,
   .search-input {
     font-size: 16px;
@@ -1148,8 +1184,7 @@ html, body {
 
   .icon-btn,
   .send-btn,
-  .new-chat-btn,
-  .params-toggle-btn {
+  .new-chat-btn {
     min-height: 44px;
     min-width: 44px;
   }
