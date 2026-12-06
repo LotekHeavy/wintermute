@@ -39,6 +39,8 @@ const el = {
   healthText: document.getElementById("healthText"),
   userDisplayName: document.getElementById("userDisplayName"),
   userRoleBadge: document.getElementById("userRoleBadge"),
+  settingsMenuBtn: document.getElementById("settingsMenuBtn"),
+  settingsMenu: document.getElementById("settingsMenu"),
   accountBtn: document.getElementById("accountBtn"),
   adminUsersBtn: document.getElementById("adminUsersBtn"),
   themeBtn: document.getElementById("themeBtn"),
@@ -133,12 +135,38 @@ el.paramsToggleBtn.addEventListener("click", () => {
   el.paramsToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
 });
 
+function closeSettingsMenu() {
+  el.settingsMenu.hidden = true;
+  el.settingsMenuBtn.setAttribute("aria-expanded", "false");
+}
+
+el.settingsMenuBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const nextHidden = !el.settingsMenu.hidden;
+  el.settingsMenu.hidden = nextHidden;
+  el.settingsMenuBtn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
+});
+
+document.addEventListener("click", (e) => {
+  if (!el.settingsMenu.hidden && !el.settingsMenu.contains(e.target) && e.target !== el.settingsMenuBtn) {
+    closeSettingsMenu();
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !el.settingsMenu.hidden) {
+    closeSettingsMenu();
+  }
+});
+
 el.themeBtn.addEventListener("click", () => {
+  closeSettingsMenu();
   const cur = document.documentElement.getAttribute("data-theme") || "dark";
   setTheme(cur === "dark" ? "light" : "dark");
 });
 
 el.logoutBtn.addEventListener("click", async () => {
+  closeSettingsMenu();
   await fetch("/auth/logout", { method: "POST" });
   window.location.href = "/login";
 });
@@ -696,6 +724,7 @@ async function loadCurrentUser() {
 }
 
 el.accountBtn.addEventListener("click", () => {
+  closeSettingsMenu();
   if (!state.user) return;
   el.accFullName.value = state.user.full_name || "";
   el.accEmail.value = state.user.email || "";
@@ -810,6 +839,7 @@ async function refreshAdminUsers() {
 }
 
 el.adminUsersBtn.addEventListener("click", async () => {
+  closeSettingsMenu();
   resetAdminForm();
   await refreshAdminUsers();
   el.adminModal.showModal();
