@@ -1,5 +1,6 @@
 llm:
   model_alias: gemma-4-12b
+  default_model: gemma-4-12b-it-qat-q4_0.gguf
   timeout_seconds: 120.0
   max_tokens: 4096
   thinking_injection_mode: chat_template_kwargs

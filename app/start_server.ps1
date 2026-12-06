@@ -53,9 +53,13 @@ function Resolve-ModelFile {
         return $envVars["LLAMA_MODEL_PATH"]
     }
     if (Test-Path $ModelsDir) {
-        $gemma = Get-ChildItem -Path $ModelsDir -Filter "*gemma*4*12b*.gguf" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+        $defaultExact = Join-Path $ModelsDir "gemma-4-12b-it-qat-q4_0.gguf"
+        if (Test-Path $defaultExact -PathType Leaf) { return $defaultExact }
+        $gemmaIt = Get-ChildItem -Path $ModelsDir -Filter "*gemma-4-12b-it*.gguf" -File -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
+        if ($gemmaIt) { return $gemmaIt.FullName }
+        $gemma = Get-ChildItem -Path $ModelsDir -Filter "*gemma*4*12b*.gguf" -File -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
         if ($gemma) { return $gemma.FullName }
-        $anyGguf = Get-ChildItem -Path $ModelsDir -Filter "*.gguf" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+        $anyGguf = Get-ChildItem -Path $ModelsDir -Filter "*.gguf" -File -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
         if ($anyGguf) { return $anyGguf.FullName }
     }
     return $null

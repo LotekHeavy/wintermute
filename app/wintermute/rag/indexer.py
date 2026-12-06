@@ -221,18 +221,23 @@ def _is_llama_server_running() -> bool:
     return "True" in proc.stdout
 
 
-def _run_start_script(script_path: Path, action: str) -> None:
+def _run_start_script(
+    script_path: Path, action: str, model_path: Path | None = None
+) -> None:
+    cmd = [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(script_path),
+        "-Action",
+        action,
+    ]
+    if model_path is not None:
+        cmd.extend(["-ModelPath", str(model_path)])
     proc = subprocess.run(
-        [
-            "powershell",
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(script_path),
-            "-Action",
-            action,
-        ],
+        cmd,
         capture_output=True,
         text=True,
         check=False,
@@ -279,6 +284,7 @@ class DocumentIndexer:
         init_rag_schema(conn, embedding_dim=rag_cfg.embedding_dim)
 
         llama_was_running = False
+        active_model_path: Path | None = None
         try:
             existing_rows = conn.execute(
                 "SELECT id, source_path, sha256 FROM documents WHERE source_type = 'file'"
@@ -317,6 +323,9 @@ class DocumentIndexer:
                 if use_gpu and self._settings.start_script_path.exists():
                     llama_was_running = _is_llama_server_running()
                     if llama_was_running:
+                        from wintermute.models import ModelManager
+
+                        active_model_path = ModelManager(self._settings).get_active_model_path()
                         _run_start_script(self._settings.start_script_path, "stop")
 
                 total_docs = len(to_process)
@@ -414,7 +423,9 @@ class DocumentIndexer:
         finally:
             conn.close()
             if llama_was_running and self._settings.start_script_path.exists():
-                _run_start_script(self._settings.start_script_path, "start")
+                _run_start_script(
+                    self._settings.start_script_path, "start", model_path=active_model_path
+                )
 
         report.duration_seconds = round(time.perf_counter() - start_t, 2)
         return report

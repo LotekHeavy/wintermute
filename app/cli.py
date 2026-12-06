@@ -255,6 +255,7 @@ def _print_help() -> None:
     table.add_row("/rss-sync [name] [limit]", "Sync saved RSS feeds into local RAG (CPU, deduplicated)")
     table.add_row("/rss-prune <days>", "Delete synced RSS entries older than N days (0=all)")
     table.add_row("/skills", "List available Markdown skills and active status")
+    table.add_row("/model [name | nr]", "List GGUF models or switch active model (restarts llama-server)")
     table.add_row("/skill <name> <prompt>", "Apply a skill one-shot for a single prompt")
     table.add_row("/skill on|off <name|all>", "Persistently enable or disable a skill")
     table.add_row("/skill show|reload [name]", "Inspect a skill or reload skill files")
@@ -1195,6 +1196,50 @@ async def _chat_loop(core: WintermuteCore) -> None:
                     }
                 )
                 console.print("[dim]Added MCP result to conversation context.[/dim]")
+                continue
+            if cmd == "/model":
+                models_list = core.list_models()
+                if not arg:
+                    if not models_list:
+                        console.print(
+                            f"[yellow]No .gguf models found in {core.settings.models_dir}[/yellow]"
+                        )
+                        continue
+                    table = Table(title="Wintermute GGUF Models")
+                    table.add_column("#", justify="right", width=4)
+                    table.add_column("Model", style="cyan")
+                    table.add_column("Size", justify="right", width=10)
+                    table.add_column("Default", width=8)
+                    table.add_column("Active", width=8)
+                    for idx_m, m in enumerate(models_list, start=1):
+                        table.add_row(
+                            str(idx_m),
+                            m.name,
+                            f"{m.size_gib:.2f} GiB",
+                            "[dim]yes[/dim]" if m.is_default else "",
+                            "[green]ACTIVE[/green]" if m.is_active else "",
+                        )
+                    console.print(table)
+                    continue
+
+                target_id = arg.strip()
+                if target_id.isdigit():
+                    idx_num = int(target_id)
+                    if idx_num < 1 or idx_num > len(models_list):
+                        console.print(f"[red]Invalid model number: {idx_num}[/red]")
+                        continue
+                    target_id = models_list[idx_num - 1].id
+
+                console.print(
+                    f"[yellow]Restarting llama-server.exe with {target_id}...[/yellow]"
+                )
+                try:
+                    switched = await core.switch_model(target_id)
+                    console.print(
+                        f"[green]Active model switched to: {switched.name} ({switched.size_gib:.2f} GiB)[/green]"
+                    )
+                except Exception as exc:
+                    console.print(f"[red]Model switch failed: {exc}[/red]")
                 continue
             if cmd == "/skills":
                 skills_list = core.skills.list_skills()

@@ -423,3 +423,66 @@ def test_api_multi_user_isolation_and_prompt(
     assert "SECRET_LOCAL_ADMIN_PROMPT" in prepared_admin.messages[0]["content"]
 
     clear_settings_cache()
+
+
+def test_api_models_and_switch_rbac(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api_client: TestClient
+) -> None:
+    from wintermute.models import ModelManager, _MODEL_SWITCH_LOCK
+
+    _configure_test_env(tmp_path, monkeypatch)
+    models_dir = tmp_path / "models"
+    std = models_dir / "gemma-4-12b-it-qat-q4_0.gguf"
+    unc = models_dir / "Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M.gguf"
+    std.write_bytes(b"std")
+    unc.write_bytes(b"unc")
+
+    restarted: list[Path] = []
+    monkeypatch.setattr(
+        ModelManager,
+        "_restart_llama_server",
+        lambda self, model_path: restarted.append(model_path),
+    )
+
+    listed = api_client.get("/api/models", headers=_AUTH_HEADERS)
+    assert listed.status_code == 200
+    data = listed.json()
+    assert data["active_model_id"] == std.name
+    assert len(data["models"]) == 2
+
+    # Non-admin role is rejected with 403
+    user_resp = api_client.post(
+        "/api/model/switch",
+        headers={**_AUTH_HEADERS, "X-Wintermute-Role": "user"},
+        json={"model": unc.name},
+    )
+    assert user_resp.status_code == 403
+    assert restarted == []
+
+    # Admin role succeeds
+    admin_resp = api_client.post(
+        "/api/model/switch",
+        headers={**_AUTH_HEADERS, "X-Wintermute-Role": "admin"},
+        json={"model": unc.name},
+    )
+    assert admin_resp.status_code == 200
+    sw_data = admin_resp.json()
+    assert sw_data["ok"] is True
+    assert sw_data["active_model_id"] == unc.name
+    assert restarted == [unc.resolve()]
+
+    # Concurrent switch returns 409
+    import asyncio
+
+    asyncio.run(_MODEL_SWITCH_LOCK.acquire())
+    try:
+        conflict_resp = api_client.post(
+            "/api/model/switch",
+            headers={**_AUTH_HEADERS, "X-Wintermute-Role": "admin"},
+            json={"model": std.name},
+        )
+        assert conflict_resp.status_code == 409
+    finally:
+        _MODEL_SWITCH_LOCK.release()
+
+    clear_settings_cache()

@@ -15,6 +15,7 @@ class LLMConfig(BaseModel):
     """LLM inference client settings."""
 
     model_alias: str = "gemma-4-12b"
+    default_model: str = "gemma-4-12b-it-qat-q4_0.gguf"
     timeout_seconds: float = 120.0
     max_tokens: int = 4096
     thinking_injection_mode: Literal["chat_template_kwargs", "system_prefix", "both"] = (
@@ -276,6 +277,10 @@ class Settings(BaseSettings):
     @property
     def skills_state_path(self) -> Path:
         return self.data_dir / "skills_state.json"
+
+    @property
+    def active_model_state_path(self) -> Path:
+        return self.data_dir / "active_model.json"
 
     @property
     def start_script_path(self) -> Path:

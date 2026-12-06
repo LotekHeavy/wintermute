@@ -417,6 +417,28 @@ async def api_capabilities(
     return await _proxy_json(request, "GET", "/api/capabilities", user)
 
 
+@app.get("/api/models")
+async def api_models(
+    request: Request, user: UserRecord = Depends(_require_auth)
+) -> JSONResponse:
+    return await _proxy_json(request, "GET", "/api/models", user)
+
+
+@app.post("/api/model/switch")
+async def api_model_switch(
+    request: Request, user: UserRecord = Depends(_require_admin)
+) -> JSONResponse:
+    body = await request.json()
+    return await _proxy_json(
+        request,
+        "POST",
+        "/api/model/switch",
+        user,
+        json_body=body,
+        timeout_seconds=90.0,
+    )
+
+
 @app.get("/api/sessions")
 async def api_list_sessions(
     request: Request, user: UserRecord = Depends(_require_auth)

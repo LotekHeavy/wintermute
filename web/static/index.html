@@ -11,7 +11,7 @@
   <link rel="icon" type="image/png" href="/static/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
   <title>Wintermute :: Web-Chat</title>
-  <link rel="stylesheet" href="/static/styles.css?v=10">
+  <link rel="stylesheet" href="/static/styles.css?v=11">
 </head>
 <body>
   <div id="sidebarBackdrop" class="sidebar-backdrop"></div>
@@ -113,6 +113,11 @@
           </div>
 
           <div class="composer-toolbar">
+            <label id="modelSelectGroup" class="param-group model-select-group" title="Aktives LLM-Modell wechseln (Admin)" hidden>
+              <span>Modell:</span>
+              <select id="modelSelect"></select>
+            </label>
+
             <label class="param-group" title="Thinking / Reasoning Modus">
               <span>Thinking:</span>
               <select id="modeSelect">
@@ -260,6 +265,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/static/app.js?v=10"></script>
+  <script type="module" src="/static/app.js?v=11"></script>
 </body>
 </html>

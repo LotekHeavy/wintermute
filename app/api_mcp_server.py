@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from wintermute.client import LLMServerUnavailableError
 from wintermute.config import get_settings
 from wintermute.core import AgentTurnResult, ToolEvent, WintermuteCore
+from wintermute.models import ModelSwitchInProgressError
 from wintermute.router import ForceMode, WebMode
 from wintermute.sessions import SessionManager
 from wintermute.tools.local_tools import ToolRegistry
@@ -235,6 +236,10 @@ class StoreWebRequest(BaseModel):
     url: str
     title: str | None = None
     content: str | None = None
+
+
+class ModelSwitchRequest(BaseModel):
+    model: str = Field(..., min_length=1, max_length=255)
 
 
 @app.get("/health", dependencies=[Depends(_verify_bearer)])
@@ -507,7 +512,10 @@ async def api_capabilities() -> dict[str, Any]:
         if isinstance(t, dict) and isinstance(t.get("function"), dict)
     ]
     return {
-        "model": cfg.llm.model_alias,
+        "model": core.get_active_model_name(),
+        "active_model_id": core.models.get_active_filename(),
+        "models": [m.to_dict() for m in core.list_models()],
+        "model_switch": core.models.get_switch_state(),
         "ctx_size": core.settings.llama_ctx_size,
         "defaults": {
             "fast_temperature": cfg.router.fast_temperature,
@@ -521,6 +529,48 @@ async def api_capabilities() -> dict[str, Any]:
         "mcp_servers": [
             {"name": s.name, "enabled": s.enabled} for s in cfg.mcp_servers
         ],
+    }
+
+
+@app.get("/api/models", dependencies=[Depends(_verify_bearer)])
+async def api_list_models() -> dict[str, Any]:
+    core = WintermuteCore()
+    return {
+        "active_model": core.get_active_model_name(),
+        "active_model_id": core.models.get_active_filename(),
+        "models": [m.to_dict() for m in core.list_models()],
+        "model_switch": core.models.get_switch_state(),
+    }
+
+
+@app.post("/api/model/switch", dependencies=[Depends(_verify_bearer)])
+async def api_switch_model(
+    body: ModelSwitchRequest,
+    x_wintermute_role: str | None = Header(default=None),
+) -> dict[str, Any]:
+    if x_wintermute_role is not None and x_wintermute_role.strip().lower() != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin-Berechtigung erforderlich",
+        )
+    core = WintermuteCore()
+    try:
+        switched = await core.switch_model(body.model)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ModelSwitchInProgressError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return {
+        "ok": True,
+        "active_model": switched.name,
+        "active_model_id": switched.id,
+        "model": switched.to_dict(),
+        "models": [m.to_dict() for m in core.list_models()],
     }
 
 

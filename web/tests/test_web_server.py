@@ -250,6 +250,32 @@ def test_multi_user_roles_account_password_and_prompt(
     # Alice cannot access admin endpoints (403)
     assert alice_client.get("/api/admin/users").status_code == 403
     assert alice_client.delete(f"/api/admin/users/{alice_id}").status_code == 403
+    assert (
+        alice_client.post("/api/model/switch", json={"model": "foo.gguf"}).status_code
+        == 403
+    )
+
+    # Admin can list models and switch model via BFF
+    def _model_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/models":
+            return httpx.Response(
+                200,
+                json={"active_model": "gemma-4-12b-it-qat-q4_0", "models": []},
+            )
+        if request.url.path == "/api/model/switch":
+            return httpx.Response(
+                200,
+                json={"ok": True, "active_model_id": "uncensored.gguf"},
+            )
+        return httpx.Response(404)
+
+    _install_mock_transport(monkeypatch, _model_handler)
+    assert alice_client.get("/api/models").status_code == 200
+    sw_admin = admin_client.post(
+        "/api/model/switch", json={"model": "uncensored.gguf"}
+    )
+    assert sw_admin.status_code == 200
+    assert sw_admin.json()["active_model_id"] == "uncensored.gguf"
 
     # Alice updates her own custom_prompt and sends a chat -> server injects it & forwards headers
     assert (

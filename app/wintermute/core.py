@@ -13,6 +13,7 @@ from typing import Any
 from wintermute.client import ChatChunk, StreamStats, WintermuteLLMClient
 from wintermute.config import Settings, get_settings
 from wintermute.mcp_ext_client import ExternalMCPManager
+from wintermute.models import ModelInfo, ModelManager, ModelSwitchInProgressError
 from wintermute.rag.db import (
     add_tags_to_documents,
     delete_documents_by_ids,
@@ -261,6 +262,19 @@ class WintermuteCore:
             local_dir=self.settings.local_skills_dir,
             state_file=self.settings.skills_state_path,
         )
+        self.models = ModelManager(self.settings)
+
+    def list_models(self) -> list[ModelInfo]:
+        """Return all discovered GGUF models with default and active status."""
+        return self.models.list_models()
+
+    def get_active_model_name(self) -> str:
+        """Return the display name of the active GGUF model."""
+        return self.models.get_active_display_name()
+
+    async def switch_model(self, model_id: str) -> ModelInfo:
+        """Switch the active LLM model by restarting llama-server.exe."""
+        return await self.models.switch_model(model_id)
 
     async def prepare_turn(
         self,
@@ -606,6 +620,9 @@ class WintermuteCore:
             "llm": llm_health,
             "rag": rag_stats,
             "mcp": mcp_health,
+            "active_model": self.models.get_active_display_name(),
+            "active_model_id": self.models.get_active_filename(),
+            "model_switch": self.models.get_switch_state(),
         }
 
     async def compact_history_if_needed(

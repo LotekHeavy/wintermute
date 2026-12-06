@@ -1,4 +1,4 @@
-import { escapeHtml, renderMarkdown } from "/static/markdown.js?v=10";
+import { escapeHtml, renderMarkdown } from "/static/markdown.js?v=11";
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -13,6 +13,11 @@ const state = {
   messages: [],
   sessions: [],
   capabilities: null,
+  activeModel: null,
+  activeModelId: null,
+  models: [],
+  modelSwitching: false,
+  switchingTarget: null,
   online: null,
   llmOnline: false,
   streaming: false,
@@ -84,6 +89,8 @@ const el = {
   advancedParamsBtn: document.getElementById("advancedParamsBtn"),
   advancedParamsMenu: document.getElementById("advancedParamsMenu"),
   advancedActiveDot: document.getElementById("advancedActiveDot"),
+  modelSelectGroup: document.getElementById("modelSelectGroup"),
+  modelSelect: document.getElementById("modelSelect"),
   modeSelect: document.getElementById("modeSelect"),
   tempSlider: document.getElementById("tempSlider"),
   tempVal: document.getElementById("tempVal"),
@@ -199,17 +206,29 @@ async function apiJson(url, options = {}) {
 
 function updateHeaderPills() {
   const p = state.params;
-  const pills = [];
-  if (state.capabilities?.model) pills.push(state.capabilities.model);
-  pills.push(`Thinking:${p.mode}`);
-  pills.push(`Temp:${p.temperature === null ? "auto" : p.temperature.toFixed(2)}`);
-  if (p.useRag) pills.push("RAG");
-  if (p.webMode !== "off") pills.push(`Web:${p.webMode}`);
-  if (p.enableTools) pills.push("Tools");
-  if (p.verbose) pills.push("Verbose");
-  el.headerPills.innerHTML = pills
-    .map((txt) => `<span class="pill">${escapeHtml(txt)}</span>`)
-    .join("");
+  const activeName = state.activeModel || state.capabilities?.model || "";
+  const activeMeta = state.models.find((m) => m.id === state.activeModelId);
+  const modelTooltip = activeMeta
+    ? `${activeMeta.id} (${activeMeta.size_gib} GiB)`
+    : activeName;
+
+  const pillHtml = [];
+  if (activeName) {
+    pillHtml.push(
+      `<span class="pill model-pill" title="${escapeHtml(modelTooltip)}">${escapeHtml(activeName)}</span>`
+    );
+  }
+  const rest = [];
+  rest.push(`Thinking:${p.mode}`);
+  rest.push(`Temp:${p.temperature === null ? "auto" : p.temperature.toFixed(2)}`);
+  if (p.useRag) rest.push("RAG");
+  if (p.webMode !== "off") rest.push(`Web:${p.webMode}`);
+  if (p.enableTools) rest.push("Tools");
+  if (p.verbose) rest.push("Verbose");
+  for (const txt of rest) {
+    pillHtml.push(`<span class="pill">${escapeHtml(txt)}</span>`);
+  }
+  el.headerPills.innerHTML = pillHtml.join("");
 
   const hasCustom =
     p.temperature !== null ||
@@ -218,6 +237,28 @@ function updateHeaderPills() {
     p.maxTokens !== (state.capabilities?.defaults?.max_tokens || 4096) ||
     p.verbose;
   el.advancedActiveDot.hidden = !hasCustom;
+}
+
+function renderModelSelector() {
+  if (!el.modelSelectGroup || !el.modelSelect) return;
+  const isAdmin = state.user?.role === "admin";
+  if (!isAdmin || !Array.isArray(state.models) || state.models.length === 0) {
+    el.modelSelectGroup.hidden = true;
+    return;
+  }
+  el.modelSelectGroup.hidden = false;
+  el.modelSelect.innerHTML = state.models
+    .map((m) => {
+      const defTag = m.is_default ? " (Standard)" : "";
+      const label = `${m.name} (${m.size_gib} GiB)${defTag}`;
+      const selected = m.id === state.activeModelId ? " selected" : "";
+      return `<option value="${escapeHtml(m.id)}"${selected}>${escapeHtml(label)}</option>`;
+    })
+    .join("");
+  if (state.activeModelId) {
+    el.modelSelect.value = state.activeModelId;
+  }
+  el.modelSelect.disabled = state.modelSwitching || state.streaming;
 }
 
 function renderSessions() {
@@ -247,7 +288,7 @@ function renderSessions() {
 function renderMessages() {
   el.chatTitle.textContent = state.title;
   if (!state.messages.length) {
-    const modelName = state.capabilities?.model || "gemma-4-12b";
+    const modelName = state.activeModel || state.capabilities?.model || "gemma-4-12b";
     const toolCount = state.capabilities?.tools?.length || 0;
     el.messagesInner.innerHTML = `
       <div class="welcome-box">
@@ -379,10 +420,13 @@ function isTouchDevice() {
   return window.matchMedia("(pointer: coarse)").matches;
 }
 
-function applyConnectionState(online, llmOk) {
+function applyConnectionState(online, llmOk, modelSwitch = null) {
   const wasOffline = state.online === false;
   state.online = online;
   state.llmOnline = llmOk;
+
+  const isSwitching = Boolean(state.modelSwitching || modelSwitch?.switching);
+  const switchTarget = state.switchingTarget || modelSwitch?.target_model || "neues Modell";
 
   if (!online) {
     el.healthDot.className = "status-dot offline";
@@ -396,6 +440,20 @@ function applyConnectionState(online, llmOk) {
     }
     el.promptInput.placeholder =
       "Wintermute-Node offline — starte Start_Wintermute.bat lokal...";
+    return;
+  }
+
+  if (isSwitching) {
+    el.healthDot.className = "status-dot warn";
+    el.healthText.textContent = `Wechsle Modell (${switchTarget})...`;
+    el.offlineBanner.hidden = false;
+    el.offlineBanner.classList.add("warn");
+    el.offlineBannerText.textContent =
+      `Lade Modell ${switchTarget} — llama-server.exe wird neu gestartet...`;
+    if (!state.streaming) {
+      el.sendBtn.disabled = true;
+    }
+    el.promptInput.placeholder = `Wechsle Modell auf ${switchTarget}...`;
     return;
   }
 
@@ -430,9 +488,21 @@ function applyConnectionState(online, llmOk) {
 async function refreshHealth() {
   try {
     const data = await apiJson("/api/health");
-    applyConnectionState(Boolean(data.online), Boolean(data.llm?.ok));
+    if (data.active_model && data.active_model !== state.activeModel) {
+      state.activeModel = data.active_model;
+      state.activeModelId = data.active_model_id || state.activeModelId;
+      if (state.capabilities) {
+        state.capabilities.model = data.active_model;
+      }
+      updateHeaderPills();
+      renderModelSelector();
+      if (!state.messages.length) {
+        renderMessages();
+      }
+    }
+    applyConnectionState(Boolean(data.online), Boolean(data.llm?.ok), data.model_switch || null);
   } catch (_err) {
-    applyConnectionState(false, false);
+    applyConnectionState(false, false, null);
   }
 }
 
@@ -445,6 +515,9 @@ async function loadCapabilities() {
   try {
     const caps = await apiJson("/api/capabilities");
     state.capabilities = caps;
+    state.activeModel = caps.model || state.activeModel;
+    state.activeModelId = caps.active_model_id || state.activeModelId;
+    state.models = Array.isArray(caps.models) ? caps.models : [];
     if (caps.defaults) {
       state.params.maxTokens = caps.defaults.max_tokens || 4096;
       el.maxTokensSelect.value = String(state.params.maxTokens);
@@ -452,7 +525,11 @@ async function loadCapabilities() {
       el.toolsToggle.classList.toggle("active", state.params.enableTools);
       el.toolsToggle.textContent = `Tools: ${state.params.enableTools ? "Ein" : "Aus"}`;
     }
+    renderModelSelector();
     updateHeaderPills();
+    if (!state.messages.length) {
+      renderMessages();
+    }
     renderMessages();
   } catch (_err) {
     // Offline at startup is non-fatal
@@ -618,6 +695,58 @@ function setStreamingUI(active) {
   state.streaming = active;
   el.sendBtn.textContent = active ? "Stopp" : "Senden";
   el.sendBtn.classList.toggle("stop", active);
+  renderModelSelector();
+}
+
+if (el.modelSelect) {
+  el.modelSelect.addEventListener("change", async () => {
+    const selectedId = el.modelSelect.value;
+    if (!selectedId || selectedId === state.activeModelId || state.modelSwitching) {
+      return;
+    }
+    const targetMeta = state.models.find((m) => m.id === selectedId);
+    const targetLabel = targetMeta ? targetMeta.name : selectedId;
+    const previousId = state.activeModelId;
+
+    state.modelSwitching = true;
+    state.switchingTarget = targetLabel;
+    renderModelSelector();
+    applyConnectionState(true, true, { switching: true, target_model: targetLabel });
+
+    try {
+      const res = await apiJson("/api/model/switch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: selectedId }),
+      });
+      state.activeModel = res.active_model || targetLabel;
+      state.activeModelId = res.active_model_id || selectedId;
+      if (Array.isArray(res.models)) {
+        state.models = res.models;
+      }
+      if (state.capabilities) {
+        state.capabilities.model = state.activeModel;
+      }
+      updateHeaderPills();
+      if (!state.messages.length) {
+        renderMessages();
+      }
+    } catch (err) {
+      if (previousId) {
+        el.modelSelect.value = previousId;
+      }
+      el.healthDot.className = "status-dot offline";
+      el.healthText.textContent = "Modell-Wechsel fehlgeschlagen";
+      el.offlineBanner.hidden = false;
+      el.offlineBanner.classList.remove("warn");
+      el.offlineBannerText.textContent = `Modell-Wechsel fehlgeschlagen: ${err.message}`;
+    } finally {
+      state.modelSwitching = false;
+      state.switchingTarget = null;
+      renderModelSelector();
+      await refreshHealth();
+    }
+  });
 }
 
 el.sendBtn.addEventListener("click", () => {
@@ -775,6 +904,7 @@ function renderCurrentUser() {
   el.userRoleBadge.textContent = u.role.toUpperCase();
   el.userRoleBadge.classList.toggle("admin", u.role === "admin");
   el.adminUsersBtn.hidden = u.role !== "admin";
+  renderModelSelector();
 }
 
 async function loadCurrentUser() {
