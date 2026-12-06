@@ -92,6 +92,146 @@ def _format_web_context(results: list[WebSearchResult]) -> str:
     return "\n\n".join(lines)
 
 
+def _extract_tool_sources(
+    fn_name: str, result_str: str
+) -> tuple[list[WebSearchResult], list[RetrievedChunk]]:
+    """Extract normalized web URLs and RAG chunks from any tool JSON result."""
+    try:
+        data = json.loads(result_str)
+    except Exception:
+        return [], []
+
+    web_out: list[WebSearchResult] = []
+    rag_out: list[RetrievedChunk] = []
+
+    if fn_name == "web_search" and isinstance(data, list):
+        for h in data:
+            if isinstance(h, dict) and h.get("url"):
+                web_out.append(
+                    WebSearchResult(
+                        title=str(h.get("title") or h.get("url")),
+                        url=str(h["url"]),
+                        snippet=str(h.get("snippet") or ""),
+                    )
+                )
+    elif fn_name == "search_local_rag" and isinstance(data, list):
+        for idx, ch in enumerate(data, start=1):
+            if isinstance(ch, dict) and (ch.get("source") or ch.get("title")):
+                src = str(ch.get("source") or ch.get("title") or "")
+                rag_out.append(
+                    RetrievedChunk(
+                        chunk_id=idx,
+                        source_type="web" if src.startswith(("http://", "https://")) else "file",
+                        title=str(ch.get("title") or src),
+                        source_path=src,
+                        url=src if src.startswith(("http://", "https://")) else "",
+                        section="",
+                        content=str(ch.get("content") or ""),
+                        score=float(ch.get("score") or 0.0),
+                    )
+                )
+    elif fn_name == "fetch_webpage" and isinstance(data, dict) and data.get("url"):
+        web_out.append(
+            WebSearchResult(
+                title=str(data.get("title") or data["url"]),
+                url=str(data["url"]),
+                snippet="",
+            )
+        )
+    elif fn_name == "wikipedia" and isinstance(data, dict) and data.get("found") and data.get("url"):
+        web_out.append(
+            WebSearchResult(
+                title=f"Wikipedia: {data.get('title') or data['url']}",
+                url=str(data["url"]),
+                snippet="",
+            )
+        )
+    elif fn_name == "swiss_gov_news" and isinstance(data, dict):
+        for item in (data.get("items") or [])[:4]:
+            if isinstance(item, dict) and item.get("url"):
+                web_out.append(
+                    WebSearchResult(
+                        title=str(item.get("title") or "Bund Medienmitteilung"),
+                        url=str(item["url"]),
+                        snippet="",
+                    )
+                )
+    elif fn_name == "swiss_geo" and isinstance(data, dict):
+        results = data.get("results") or []
+        if results and isinstance(results[0], dict) and results[0].get("map_url"):
+            web_out.append(
+                WebSearchResult(
+                    title=f"swisstopo: {results[0].get('label') or 'Karte'}",
+                    url=str(results[0]["map_url"]),
+                    snippet="",
+                )
+            )
+        elif data.get("map_url"):
+            web_out.append(
+                WebSearchResult(
+                    title="swisstopo Karte",
+                    url=str(data["map_url"]),
+                    snippet="",
+                )
+            )
+    elif fn_name == "swiss_directory" and isinstance(data, dict):
+        for item in (data.get("results") or [])[:3]:
+            if isinstance(item, dict) and item.get("url"):
+                web_out.append(
+                    WebSearchResult(
+                        title=f"search.ch: {item.get('title') or item['url']}",
+                        url=str(item["url"]),
+                        snippet="",
+                    )
+                )
+    elif fn_name == "swiss_company" and isinstance(data, dict):
+        for comp in (data.get("companies") or [])[:3]:
+            if isinstance(comp, dict) and comp.get("zefix_url"):
+                web_out.append(
+                    WebSearchResult(
+                        title=f"Zefix: {comp.get('name') or comp.get('uid') or 'Eintrag'}",
+                        url=str(comp["zefix_url"]),
+                        snippet="",
+                    )
+                )
+    elif fn_name == "fetch_rss_feeds" and isinstance(data, dict):
+        for fd in data.get("feeds") or []:
+            if not isinstance(fd, dict):
+                continue
+            for it in (fd.get("items") or [])[:2]:
+                if isinstance(it, dict) and it.get("link"):
+                    web_out.append(
+                        WebSearchResult(
+                            title=str(it.get("title") or fd.get("name") or "RSS"),
+                            url=str(it["link"]),
+                            snippet="",
+                        )
+                    )
+                    if len(web_out) >= 3:
+                        break
+            if len(web_out) >= 3:
+                break
+    elif fn_name == "swiss_transport" and isinstance(data, dict) and data.get("ok"):
+        web_out.append(
+            WebSearchResult(
+                title="SBB / transport.opendata.ch",
+                url="https://transport.opendata.ch",
+                snippet="",
+            )
+        )
+    elif fn_name == "get_weather" and isinstance(data, dict) and data.get("ok"):
+        loc = str(data.get("location") or "Wetter")
+        web_out.append(
+            WebSearchResult(
+                title=f"Open-Meteo ({loc})",
+                url="https://open-meteo.com",
+                snippet="",
+            )
+        )
+
+    return web_out, rag_out
+
+
 class WintermuteCore:
     """Single shared core for all Wintermute interfaces."""
 
@@ -179,7 +319,8 @@ class WintermuteCore:
             "swiss_geo (swisstopo/coordinates/elevation), swiss_directory (search.ch phone/address), "
             "swiss_company (Zefix register), swiss_gov_news (Bundesrat/Bund press releases), "
             "wikipedia (encyclopedia), get_weather (forecast), "
-            "fetch_rss_feeds (news), search_local_rag (local docs). You may combine multiple tools across turns and fall back to web_search if a tool is unavailable."
+            "fetch_rss_feeds (news), search_local_rag (local docs). You may combine multiple tools across turns and fall back to web_search if a tool is unavailable.\n"
+            "[Citations] Whenever you use tool results, RAG documents, or web search results, cite the source briefly (e.g. document title or Markdown link). Never invent URLs when answering from general knowledge."
         )
         saved_feeds = self.rss.list_feeds()
         if saved_feeds:
@@ -715,21 +856,18 @@ class WintermuteCore:
                 if on_status is not None:
                     on_status(f"EXEC MODULE :: {fn_name}...")
                 result_str = await registry.execute(fn_name, parsed_args)
-                if fn_name == "web_search":
-                    try:
-                        hits = json.loads(result_str)
-                        if isinstance(hits, list):
-                            for h in hits:
-                                if isinstance(h, dict) and h.get("url"):
-                                    web_results.append(
-                                        WebSearchResult(
-                                            title=str(h.get("title", "")),
-                                            url=str(h.get("url", "")),
-                                            snippet=str(h.get("snippet", "")),
-                                        )
-                                    )
-                    except Exception:
-                        pass
+                ext_web, ext_rag = _extract_tool_sources(fn_name, result_str)
+                seen_urls = {w.url for w in web_results if w.url}
+                for w in ext_web:
+                    if w.url and w.url not in seen_urls:
+                        seen_urls.add(w.url)
+                        web_results.append(w)
+                seen_rag = {(c.url or c.source_path) for c in prepared.rag_chunks}
+                for c in ext_rag:
+                    key = c.url or c.source_path
+                    if key and key not in seen_rag:
+                        seen_rag.add(key)
+                        prepared.rag_chunks.append(c)
 
                 evt = ToolEvent(
                     name=fn_name,

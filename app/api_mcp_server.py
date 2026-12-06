@@ -244,21 +244,34 @@ async def health() -> dict[str, Any]:
 
 
 def _serialize_sources(result: AgentTurnResult) -> dict[str, list[dict[str, Any]]]:
-    rag_sources = [
-        {
-            "title": ch.title,
-            "source": ch.url or ch.source_path,
-            "score": round(ch.score, 4),
-        }
-        for ch in result.prepared.rag_chunks
-    ]
-    web_sources = [
-        {
-            "title": w.title,
-            "url": w.url,
-        }
-        for w in result.web_results
-    ]
+    rag_sources: list[dict[str, Any]] = []
+    seen_rag: set[str] = set()
+    for ch in result.prepared.rag_chunks:
+        src = ch.url or ch.source_path
+        if src and src in seen_rag:
+            continue
+        if src:
+            seen_rag.add(src)
+        rag_sources.append(
+            {
+                "title": ch.title,
+                "source": src,
+                "score": round(ch.score, 4),
+            }
+        )
+        if len(rag_sources) >= 8:
+            break
+
+    web_sources: list[dict[str, Any]] = []
+    seen_web: set[str] = set()
+    for w in result.web_results:
+        if not w.url or w.url in seen_web:
+            continue
+        seen_web.add(w.url)
+        web_sources.append({"title": w.title or w.url, "url": w.url})
+        if len(web_sources) >= 8:
+            break
+
     return {"rag": rag_sources, "web": web_sources}
 
 

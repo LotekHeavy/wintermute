@@ -97,3 +97,42 @@ def test_slash_completer_commands_and_suboptions() -> None:
 
     web_opts = [c.text for c in completer.get_completions(Document("/web "), ev)]
     assert web_opts == ["auto", "on", "off"]
+
+
+
+def test_extract_tool_sources_all_tools() -> None:
+    import json
+    from wintermute.core import _extract_tool_sources
+
+    w1, r1 = _extract_tool_sources(
+        "wikipedia",
+        json.dumps({"ok": True, "found": True, "title": "Zumikon", "url": "https://de.wikipedia.org/wiki/Zumikon"}),
+    )
+    assert len(w1) == 1 and w1[0].url == "https://de.wikipedia.org/wiki/Zumikon" and not r1
+
+    w2, _ = _extract_tool_sources(
+        "swiss_gov_news",
+        json.dumps({"ok": True, "items": [{"title": "Medienmitteilung", "url": "https://www.news.admin.ch/de/newnsb/abc"}]}),
+    )
+    assert len(w2) == 1 and w2[0].title == "Medienmitteilung"
+
+    w3, _ = _extract_tool_sources(
+        "swiss_geo",
+        json.dumps({"ok": True, "results": [{"label": "Zumikon (ZH)", "map_url": "https://map.geo.admin.ch/#/map?center=2689400,1242950"}]}),
+    )
+    assert len(w3) == 1 and "map.geo.admin.ch" in w3[0].url
+
+    w4, _ = _extract_tool_sources(
+        "swiss_company",
+        json.dumps({"ok": True, "companies": [{"name": "Migros", "zefix_url": "https://www.zefix.ch/de/search/entity/list/firm/1"}]}),
+    )
+    assert len(w4) == 1 and "zefix.ch" in w4[0].url
+
+    w5, _ = _extract_tool_sources("swiss_transport", json.dumps({"ok": True}))
+    assert len(w5) == 1 and w5[0].url == "https://transport.opendata.ch"
+
+    w6, r6 = _extract_tool_sources(
+        "search_local_rag",
+        json.dumps([{"title": "Handbuch", "source": "docs/handbuch.pdf", "score": 0.9, "content": "..."}]),
+    )
+    assert not w6 and len(r6) == 1 and r6[0].title == "Handbuch"

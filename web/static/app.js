@@ -277,11 +277,12 @@ function renderMessages() {
         ? `<div class="status-banner">${escapeHtml(msg.status)}</div>`
         : "";
       const bodyHtml = `<div class="markdown-body">${renderMarkdown(msg.content || (msg._pending ? "..." : ""))}</div>`;
-      const badges = [];
+      const toolBadges = [];
+      const sourceChips = [];
       const toolDetails = [];
       if (Array.isArray(msg.tools)) {
         for (const t of msg.tools) {
-          badges.push(`<span class="badge">Tool: ${escapeHtml(t.name)}</span>`);
+          toolBadges.push(`<span class="badge">Tool: ${escapeHtml(t.name)}</span>`);
           if (verbose) {
             const argsTxt = t.arguments ? JSON.stringify(t.arguments) : "{}";
             const prevTxt = t.result_preview ? ` -> ${t.result_preview}` : "";
@@ -290,18 +291,30 @@ function renderMessages() {
         }
       }
       if (msg.sources?.rag) {
-        for (const r of msg.sources.rag.slice(0, 4)) {
-          badges.push(`<span class="badge">RAG: ${escapeHtml(r.title || r.source)}</span>`);
+        for (const r of msg.sources.rag.slice(0, 6)) {
+          const label = escapeHtml(r.title || r.source || "RAG");
+          if (r.source && /^https?:\/\//i.test(r.source)) {
+            sourceChips.push(
+              `<a class="badge" href="${escapeHtml(r.source)}" target="_blank" rel="noopener noreferrer">RAG: ${label} ↗</a>`
+            );
+          } else {
+            sourceChips.push(
+              `<span class="badge" title="${escapeHtml(r.source || "")}">RAG: ${label}</span>`
+            );
+          }
         }
       }
       if (msg.sources?.web) {
-        for (const w of msg.sources.web.slice(0, 4)) {
-          badges.push(
-            `<a class="badge" href="${escapeHtml(w.url)}" target="_blank" rel="noopener noreferrer">Web: ${escapeHtml(w.title || w.url)}</a>`
+        for (const w of msg.sources.web.slice(0, 6)) {
+          sourceChips.push(
+            `<a class="badge" href="${escapeHtml(w.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(w.title || w.url)} ↗</a>`
           );
         }
       }
-      const badgesHtml = badges.length ? `<div class="badges-row">${badges.join("")}</div>` : "";
+      const sourcesHtml = sourceChips.length
+        ? `<div class="sources-row"><span class="sources-label">Quellen:</span>${sourceChips.join("")}</div>`
+        : "";
+      const badgesHtml = toolBadges.length ? `<div class="badges-row">${toolBadges.join("")}</div>` : "";
       const toolDetailHtml =
         verbose && toolDetails.length
           ? `<div class="tool-detail-box">${escapeHtml(toolDetails.join("\n"))}</div>`
@@ -316,6 +329,7 @@ function renderMessages() {
             ${statusHtml}
             ${thinkingHtml}
             ${bodyHtml}
+            ${sourcesHtml}
             ${badgesHtml}
             ${toolDetailHtml}
           </div>
