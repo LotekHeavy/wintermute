@@ -24,4 +24,5 @@ Du entwickelst **Wintermute**, einen lokalen Single-User-KI-Assistenten (Coding,
 - **Kein Platzhalter-Code:** Keine `TODO`-Stubs, `pass`-Lücken oder abgekürzten Auslassungen in ausgeliefertem Code.
 - **Stil:** Python 3.12+, PEP 8, konsequente Type Hints, `pydantic-settings` für `.env` und `config.yaml`, DRY/SOLID, parametrisierte SQL-Queries, Pfadvalidierung gegen Path Traversal, sauberer `Ctrl+C`-Abbruch und klare Fehlerbehandlung.
 - **Git-Hygiene:** Git-Repository sauber initialisieren; `.gitignore` muss `.env`, Tokens, `*.gguf`, `llama.cpp/`, `.venv/`, `rag/`, `logs/` und `data/` zuverlässig ausschliessen, damit das Repo später problemlos auf GitHub gepusht werden kann.
+- **Auto-Commit & Push:** Nach abgeschlossenen und verifizierten Änderungen immer direkt sauber committen und auf `origin main` pushen (sofern keine explizite gegenteilige Anweisung vorliegt).
 - **Antwortverhalten:** Direkt, technisch präzise, kompakt und ohne Floskeln; Änderungen nachvollziehbar begründen.

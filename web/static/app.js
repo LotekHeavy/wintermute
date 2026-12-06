@@ -1,4 +1,4 @@
-import { escapeHtml, renderMarkdown } from "/static/markdown.js?v=13";
+import { escapeHtml, renderMarkdown } from "/static/markdown.js?v=14";
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
