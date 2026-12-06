@@ -278,6 +278,7 @@ async def test_no_local_fs_or_shell_tools_exposed(tmp_path: Path) -> None:
         "swiss_transport",
         "swiss_geo",
         "wikipedia",
+        "swiss_directory",
     }
 
     for removed in ("list_local_dir", "read_local_file", "write_sandbox_file"):
@@ -531,3 +532,83 @@ async def test_wikipedia_search_and_summary_mocked() -> None:
         assert "Bezirk Meilen" in res["extract"]
         assert res["url"] == "https://de.wikipedia.org/wiki/Zumikon"
         assert res["other_matches"] == ["Forchbahn"]
+
+
+@pytest.mark.asyncio
+async def test_swiss_directory_structured_keyless_and_rate_limit() -> None:
+    from wintermute.tools.swiss_directory import query_search_ch, reset_cooldown
+
+    reset_cooldown()
+
+    structured_xml = """<?xml version="1.0" encoding="utf-8" ?>
+    <feed xmlns="http://www.w3.org/2005/Atom"
+          xmlns:openSearch="http://a9.com/-/spec/opensearchrss/1.0/"
+          xmlns:tel="http://tel.search.ch/ns/1.0">
+      <openSearch:totalResults>1</openSearch:totalResults>
+      <entry>
+        <title type="text">Meier Hans</title>
+        <link href="https://tel.search.ch/detail/abc" rel="alternate" type="text/html"/>
+        <tel:type>Person</tel:type>
+        <tel:name>Meier</tel:name>
+        <tel:firstname>Hans</tel:firstname>
+        <tel:street>Dorfstrasse</tel:street>
+        <tel:streetno>10</tel:streetno>
+        <tel:zip>8126</tel:zip>
+        <tel:city>Zumikon</tel:city>
+        <tel:canton>ZH</tel:canton>
+        <tel:phone>+41441234567</tel:phone>
+        <tel:extra type="email">hans@example.ch</tel:extra>
+      </entry>
+    </feed>"""
+
+    keyless_xml = """<?xml version="1.0" encoding="utf-8" ?>
+    <feed xmlns="http://www.w3.org/2005/Atom"
+          xmlns:openSearch="http://a9.com/-/spec/opensearchrss/1.0/">
+      <openSearch:totalResults>1</openSearch:totalResults>
+      <entry>
+        <title type="text">Gemeinde Zumikon</title>
+        <link href="https://tel.search.ch/detail/xyz" rel="alternate" type="text/html"/>
+        <content type="text">Dorfplatz 1, 8126 Zumikon</content>
+      </entry>
+    </feed>"""
+
+    mode = {"type": "structured"}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if mode["type"] == "rate_limit":
+            return httpx.Response(429, text="Too Many Requests")
+        if mode["type"] == "keyless":
+            assert "key" not in request.url.params
+            return httpx.Response(200, text=keyless_xml)
+        assert request.url.params.get("key") == "my-key"
+        return httpx.Response(200, text=structured_xml)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        res_struct = await query_search_ch(
+            was="Meier", wo="Zumikon", api_key="my-key", client=client
+        )
+        assert res_struct["ok"] is True
+        assert res_struct["has_api_key"] is True
+        assert res_struct["results"][0]["phone"] == "+41441234567"
+        assert res_struct["results"][0]["street"] == "Dorfstrasse 10"
+        assert res_struct["results"][0]["extra"]["email"] == "hans@example.ch"
+
+        mode["type"] = "keyless"
+        res_keyless = await query_search_ch(was="Gemeinde", wo="Zumikon", client=client)
+        assert res_keyless["ok"] is True
+        assert res_keyless["has_api_key"] is False
+        assert "Dorfplatz 1" in res_keyless["results"][0]["summary"]
+
+        mode["type"] = "rate_limit"
+        res_rl = await query_search_ch(was="Meier", client=client)
+        assert res_rl["ok"] is False
+        assert res_rl["rate_limited"] is True
+        assert "web_search" in res_rl["fallback_hint"]
+
+        # Subsequent call during cooldown skips HTTP request immediately
+        mode["type"] = "structured"
+        res_cd = await query_search_ch(was="Meier", client=client)
+        assert res_cd["ok"] is False
+        assert res_cd["rate_limited"] is True
+
+    reset_cooldown()

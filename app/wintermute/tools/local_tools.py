@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from wintermute.tools.swiss_directory import query_search_ch
 from wintermute.tools.swiss_geo import query_swiss_geo
 from wintermute.tools.swiss_transport import query_swiss_transport
 from wintermute.tools.web_search import fetch_url_text, search_web
@@ -554,6 +555,34 @@ class ToolRegistry:
                     },
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "swiss_directory",
+                    "description": (
+                        "Search the Swiss phone & address directory (search.ch/tel) for people, businesses, "
+                        "addresses, and reverse phone-number lookups. If rate_limited is true, skip this tool and use web_search instead."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "was": {
+                                "type": "string",
+                                "description": "Name, company, category, or phone number (e.g. 'Meier', '044 123 45 67')",
+                            },
+                            "wo": {
+                                "type": "string",
+                                "description": "Optional city, ZIP code, street, or canton (e.g. 'Zumikon', '8001', 'ZH')",
+                            },
+                            "privat": {"type": "boolean", "default": True},
+                            "firma": {"type": "boolean", "default": True},
+                            "lang": {"type": "string", "default": "de"},
+                            "limit": {"type": "integer", "default": 5},
+                        },
+                        "required": ["was"],
+                    },
+                },
+            },
         ]
 
         return tools
@@ -670,6 +699,18 @@ class ToolRegistry:
                     query=str(arguments.get("query", "")),
                     lang=str(arguments.get("lang") or "de"),
                     limit=int(arguments.get("limit", 3)),
+                )
+                return json.dumps(res, ensure_ascii=False)
+
+            if name == "swiss_directory":
+                res = await query_search_ch(
+                    was=str(arguments.get("was", "")),
+                    wo=arguments.get("wo"),
+                    privat=bool(arguments.get("privat", True)),
+                    firma=bool(arguments.get("firma", True)),
+                    lang=str(arguments.get("lang") or "de"),
+                    limit=int(arguments.get("limit", 5)),
+                    api_key=self._core.settings.search_ch_api_key,
                 )
                 return json.dumps(res, ensure_ascii=False)
 
