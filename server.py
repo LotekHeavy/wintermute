@@ -190,7 +190,10 @@ async def service_worker() -> FileResponse:
 async def login_page(request: Request) -> Response:
     if _current_user(request):
         return RedirectResponse(url="/", status_code=status.HTTP_302_FOUND)
-    return FileResponse(_STATIC_DIR / "login.html")
+    return FileResponse(
+        _STATIC_DIR / "login.html",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
 
 
 @app.post("/auth/login")
@@ -357,7 +360,10 @@ async def api_admin_delete_user(
 async def index_page(request: Request) -> Response:
     if not _current_user(request):
         return RedirectResponse(url="/login", status_code=status.HTTP_302_FOUND)
-    return FileResponse(_STATIC_DIR / "index.html")
+    return FileResponse(
+        _STATIC_DIR / "index.html",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
 
 
 async def _proxy_json(
