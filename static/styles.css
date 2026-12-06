@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #111318;
   --surface: #171A21;
   --surface-2: #1E232C;
@@ -10,9 +11,9 @@
   --accent: #4FD1C5;
   --accent-text: #09181A;
   --accent-soft: rgba(79, 209, 197, 0.14);
-  --scrollbar-thumb: rgba(79, 209, 197, 0.30);
-  --scrollbar-thumb-hover: rgba(79, 209, 197, 0.55);
-  --scrollbar-track: transparent;
+  --scrollbar-thumb: #2b5a58;
+  --scrollbar-thumb-hover: #4FD1C5;
+  --scrollbar-track: #171A21;
   --warn: #F5B041;
   --danger: #F87171;
   --ok: #34D399;
@@ -26,6 +27,7 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   --bg: #F4F7FA;
   --surface: #FFFFFF;
   --surface-2: #ECF1F6;
@@ -37,9 +39,9 @@
   --accent: #0088A8;
   --accent-text: #FFFFFF;
   --accent-soft: rgba(0, 136, 168, 0.10);
-  --scrollbar-thumb: rgba(0, 136, 168, 0.28);
-  --scrollbar-thumb-hover: rgba(0, 136, 168, 0.52);
-  --scrollbar-track: transparent;
+  --scrollbar-thumb: #9ec5d1;
+  --scrollbar-thumb-hover: #0088A8;
+  --scrollbar-track: #F4F7FA;
   --warn: #C78500;
   --danger: #DC2626;
   --ok: #059669;
@@ -63,9 +65,22 @@ html, body {
 }
 
 /* Material-style thin scrollbars */
-* {
+*,
+.session-list,
+.messages-wrap,
+.modal-card,
+.code-block pre,
+textarea {
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+.session-list {
+  scrollbar-color: var(--scrollbar-thumb) var(--surface);
+}
+
+.messages-wrap {
+  scrollbar-color: var(--scrollbar-thumb) var(--bg);
 }
 
 @supports not (scrollbar-color: auto) {
