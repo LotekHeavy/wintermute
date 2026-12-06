@@ -120,3 +120,45 @@ async def test_switch_model_persists_state_and_prevents_concurrent_swap(
             await mgr2.switch_model(standard.name)
     finally:
         _MODEL_SWITCH_LOCK.release()
+
+
+def test_restart_llama_server_avoids_pipe_capture_and_reports_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    settings = _make_settings(tmp_path)
+    settings.app_dir.mkdir(parents=True, exist_ok=True)
+    settings.start_script_path.write_text("# stub", encoding="utf-8")
+    model = settings.models_dir / "gemma-4-12b-it-qat-q4_0.gguf"
+    model.write_bytes(b"ok")
+
+    captured_kwargs: dict[str, object] = {}
+
+    class _FakeProc:
+        returncode = 0
+
+    def _fake_run(cmd, **kwargs):
+        captured_kwargs.update(kwargs)
+        return _FakeProc()
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    mgr = ModelManager(settings)
+    mgr._restart_llama_server(model)
+
+    assert not captured_kwargs.get("capture_output")
+    assert captured_kwargs.get("stdout") != subprocess.PIPE
+    assert captured_kwargs.get("stderr") != subprocess.PIPE
+
+    class _FailProc:
+        returncode = 1
+
+    def _fake_fail(cmd, **kwargs):
+        stdout_fh = kwargs.get("stdout")
+        if stdout_fh is not None and hasattr(stdout_fh, "write"):
+            stdout_fh.write("simulated restart error")
+        return _FailProc()
+
+    monkeypatch.setattr(subprocess, "run", _fake_fail)
+    with pytest.raises(RuntimeError, match="simulated restart error"):
+        mgr._restart_llama_server(model)

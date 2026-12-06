@@ -236,17 +236,41 @@ def _run_start_script(
     ]
     if model_path is not None:
         cmd.extend(["-ModelPath", str(model_path)])
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"start_server.ps1 -Action {action} failed: "
-            f"{proc.stderr.strip() or proc.stdout.strip()}"
+
+    log_path = script_path.parent.parent / "logs" / "llama-script.log"
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("w", encoding="utf-8", errors="replace") as log_fh:
+            proc = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                creationflags=creationflags,
+                timeout=90,
+                check=False,
+            )
+    except OSError:
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
+            timeout=90,
+            check=False,
         )
+
+    if proc.returncode != 0:
+        detail = f"exit code {proc.returncode}"
+        try:
+            tail = log_path.read_text(encoding="utf-8", errors="replace").strip()
+            if tail:
+                detail = tail[-600:]
+        except OSError:
+            pass
+        raise RuntimeError(f"start_server.ps1 -Action {action} failed: {detail}")
 
 
 class DocumentIndexer:

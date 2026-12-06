@@ -212,26 +212,38 @@ class ModelManager:
         if not script_path.is_file():
             raise FileNotFoundError(f"start_server.ps1 not found at: {script_path}")
 
-        proc = subprocess.run(
-            [
-                "powershell",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                str(script_path),
-                "-Action",
-                "restart",
-                "-ModelPath",
-                str(model_path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=90,
-            check=False,
-        )
+        self._settings.logs_dir.mkdir(parents=True, exist_ok=True)
+        log_path = self._settings.logs_dir / "model-switch.log"
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        with log_path.open("w", encoding="utf-8", errors="replace") as log_fh:
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(script_path),
+                    "-Action",
+                    "restart",
+                    "-ModelPath",
+                    str(model_path),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                creationflags=creationflags,
+                timeout=90,
+                check=False,
+            )
         if proc.returncode != 0:
-            detail = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
+            detail = f"exit code {proc.returncode}"
+            try:
+                tail = log_path.read_text(encoding="utf-8", errors="replace").strip()
+                if tail:
+                    detail = tail[-600:]
+            except OSError:
+                pass
             raise RuntimeError(f"llama-server restart failed: {detail}")
 
     async def switch_model(self, model_id: str) -> ModelInfo:

@@ -125,7 +125,7 @@ export function renderMarkdown(markdown) {
     const line = lines[i];
 
     // Fenced code blocks ```lang
-    const fenceMatch = line.match(/^```([A-Za-z0-9_+-]*)\s*$/);
+    const fenceMatch = line.match(/^```([^\s`]*)\s*$/);
     if (fenceMatch) {
       const lang = fenceMatch[1] || "text";
       const codeLines = [];
@@ -172,7 +172,7 @@ export function renderMarkdown(markdown) {
     }
 
     // Headings
-    const headingMatch = line.match(/^(#{1,6})\s+(.+)$/);
+    const headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
     if (headingMatch) {
       const level = headingMatch[1].length;
       out.push(`<h${level}>${renderInline(headingMatch[2])}</h${level}>`);
@@ -253,13 +253,18 @@ export function renderMarkdown(markdown) {
     while (
       i < lines.length &&
       lines[i].trim() &&
-      !/^```/.test(lines[i]) &&
-      !/^\s*\$\$/.test(lines[i]) &&
-      !/^#{1,6}\s+/.test(lines[i]) &&
+      !/^```([^\s`]*)\s*$/.test(lines[i]) &&
+      !/^\s*\$\$\s*$/.test(lines[i]) &&
+      !/^\s*\$\$(.+?)\$\$\s*$/.test(lines[i]) &&
+      !/^#{1,6}\s+(.*)$/.test(lines[i]) &&
       !/^\s*>/.test(lines[i]) &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i])
     ) {
+      paraLines.push(lines[i]);
+      i++;
+    }
+    if (paraLines.length === 0) {
       paraLines.push(lines[i]);
       i++;
     }
