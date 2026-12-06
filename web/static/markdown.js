@@ -10,12 +10,80 @@ export function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
+const _LATEX_SYMBOLS = [
+  [/\\longrightarrow\b/g, "→"],
+  [/\\rightarrow\b/g, "→"],
+  [/\\to\b/g, "→"],
+  [/\\longleftarrow\b/g, "←"],
+  [/\\leftarrow\b/g, "←"],
+  [/\\leftrightarrow\b/g, "↔"],
+  [/\\Rightarrow\b/g, "⇒"],
+  [/\\Leftarrow\b/g, "⇐"],
+  [/\\Leftrightarrow\b/g, "⇔"],
+  [/\\approx\b/g, "≈"],
+  [/\\neq\b/g, "≠"],
+  [/\\leq\b/g, "≤"],
+  [/\\le\b/g, "≤"],
+  [/\\geq\b/g, "≥"],
+  [/\\ge\b/g, "≥"],
+  [/\\times\b/g, "×"],
+  [/\\cdot\b/g, "·"],
+  [/\\pm\b/g, "±"],
+  [/\\div\b/g, "÷"],
+  [/\\infty\b/g, "∞"],
+  [/\\degree\b/g, "°"],
+  [/\^\\circ\b/g, "°"],
+  [/\\pi\b/g, "π"],
+  [/\\mu\b/g, "μ"],
+  [/\\Delta\b/g, "Δ"],
+  [/\\alpha\b/g, "α"],
+  [/\\beta\b/g, "β"],
+  [/\\gamma\b/g, "γ"],
+  [/\\euro\b/g, "€"],
+  [/\\%/g, "%"],
+  [/\\,/g, " "],
+  [/\\;/g, " "],
+  [/\\\s/g, " "],
+];
+
+function formatLatex(escapedExpr) {
+  let s = escapedExpr.trim();
+  s = s.replace(/\\(?:text|mathrm|mathbf|mathit)\{([^{}]+)\}/g, "$1");
+  s = s.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, "($1)/($2)");
+  for (const [re, sym] of _LATEX_SYMBOLS) {
+    s = s.replace(re, sym);
+  }
+  s = s.replace(/\^\{([^{}]+)\}/g, "<sup>$1</sup>");
+  s = s.replace(/_\{([^{}]+)\}/g, "<sub>$1</sub>");
+  s = s.replace(/\^([A-Za-z0-9])/g, "<sup>$1</sup>");
+  s = s.replace(/_([A-Za-z0-9])/g, "<sub>$1</sub>");
+  return s.trim();
+}
+
 function renderInline(raw) {
-  const codeTokens = [];
-  let text = escapeHtml(raw).replace(/`([^`]+)`/g, (_m, code) => {
-    const idx = codeTokens.length;
-    codeTokens.push(`<code class="inline-code">${code}</code>`);
-    return `\u0000CODE${idx}\u0000`;
+  const tokens = [];
+  const stash = (html) => {
+    const idx = tokens.length;
+    tokens.push(html);
+    return `\u0000TOK${idx}\u0000`;
+  };
+
+  let text = escapeHtml(raw).replace(/`([^`]+)`/g, (_m, code) =>
+    stash(`<code class="inline-code">${code}</code>`)
+  );
+
+  // Inline LaTeX \(...\) and $...$ (avoid matching currency like "$100 and $200")
+  text = text.replace(/\\\((.+?)\\\)/g, (_m, expr) => {
+    const formatted = formatLatex(expr);
+    return stash(
+      formatted.length <= 3 ? formatted : `<span class="math-inline">${formatted}</span>`
+    );
+  });
+  text = text.replace(/\$(?!\d)(.+?)(?<!\s)\$/g, (_m, expr) => {
+    const formatted = formatLatex(expr);
+    return stash(
+      formatted.length <= 3 ? formatted : `<span class="math-inline">${formatted}</span>`
+    );
   });
 
   // Safe links [label](https://...)
@@ -31,7 +99,7 @@ function renderInline(raw) {
   text = text.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, "<em>$1</em>");
   text = text.replace(/~~([^~]+)~~/g, "<del>$1</del>");
 
-  return text.replace(/\u0000CODE(\d+)\u0000/g, (_m, i) => codeTokens[Number(i)]);
+  return text.replace(/\u0000TOK(\d+)\u0000/g, (_m, i) => tokens[Number(i)]);
 }
 
 function isTableSeparator(line) {
@@ -75,6 +143,25 @@ export function renderMarkdown(markdown) {
           `<pre><code>${escapedCode}</code></pre>` +
           `</div>`
       );
+      continue;
+    }
+
+    // Display math block $$...$$
+    if (/^\s*\$\$\s*$/.test(line)) {
+      const mathLines = [];
+      i++;
+      while (i < lines.length && !/^\s*\$\$\s*$/.test(lines[i])) {
+        mathLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      out.push(`<div class="math-block">${formatLatex(escapeHtml(mathLines.join(" ")))}</div>`);
+      continue;
+    }
+    const singleDisplayMath = line.match(/^\s*\$\$(.+?)\$\$\s*$/);
+    if (singleDisplayMath) {
+      out.push(`<div class="math-block">${formatLatex(escapeHtml(singleDisplayMath[1]))}</div>`);
+      i++;
       continue;
     }
 
@@ -167,6 +254,7 @@ export function renderMarkdown(markdown) {
       i < lines.length &&
       lines[i].trim() &&
       !/^```/.test(lines[i]) &&
+      !/^\s*\$\$/.test(lines[i]) &&
       !/^#{1,6}\s+/.test(lines[i]) &&
       !/^\s*>/.test(lines[i]) &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&

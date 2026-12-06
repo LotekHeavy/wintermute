@@ -320,7 +320,8 @@ class WintermuteCore:
             "swiss_company (Zefix register), swiss_gov_news (Bundesrat/Bund press releases), "
             "wikipedia (encyclopedia), get_weather (forecast), "
             "fetch_rss_feeds (news), search_local_rag (local docs). You may combine multiple tools across turns and fall back to web_search if a tool is unavailable.\n"
-            "[Citations] Whenever you use tool results, RAG documents, or web search results, cite the source briefly (e.g. document title or Markdown link). Never invent URLs when answering from general knowledge."
+            "[Citations] Whenever you use tool results, RAG documents, or web search results, cite the source briefly (e.g. document title or Markdown link). Never invent URLs when answering from general knowledge.\n"
+            "[Formatting] Use plain Unicode symbols (→, ≈, ≤, ≥, °C, ×) in normal prose instead of LaTeX $...$ math delimiters; reserve LaTeX only for complex equations."
         )
         saved_feeds = self.rss.list_feeds()
         if saved_feeds:
