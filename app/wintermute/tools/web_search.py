@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from urllib.parse import urldefrag, urljoin, urlparse
 
 import httpx
+import trafilatura
 from bs4 import BeautifulSoup
 
 from wintermute.config import WebConfig
@@ -104,14 +105,32 @@ async def search_web(
 
 
 def clean_html_to_text(html: str, max_chars: int = 25000) -> tuple[str, str]:
-    """Extract (title, clean_text) from raw HTML."""
+    """Extract (title, clean_markdown_or_text) from raw HTML."""
     soup = BeautifulSoup(html, "lxml")
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
-    for tag in soup(["script", "style", "noscript", "nav", "footer", "aside", "svg"]):
-        tag.decompose()
-    text = soup.get_text("\n", strip=True)
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    cleaned = "\n".join(lines)
+
+    cleaned = ""
+    try:
+        extracted = trafilatura.extract(
+            html,
+            output_format="markdown",
+            include_links=True,
+            include_tables=True,
+            include_formatting=True,
+            favor_precision=False,
+        )
+        if extracted and extracted.strip():
+            cleaned = extracted.strip()
+    except Exception:
+        cleaned = ""
+
+    if not cleaned:
+        for tag in soup(["script", "style", "noscript", "nav", "footer", "aside", "svg"]):
+            tag.decompose()
+        text = soup.get_text("\n", strip=True)
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        cleaned = "\n".join(lines)
+
     if len(cleaned) > max_chars:
         cleaned = cleaned[:max_chars] + "\n...[truncated]"
     return title, cleaned

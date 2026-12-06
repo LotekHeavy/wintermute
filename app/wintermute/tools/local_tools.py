@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from wintermute.tools.browser_fetch import fetch_url_with_browser
 from wintermute.tools.swiss_company import query_zefix
 from wintermute.tools.swiss_directory import query_search_ch
 from wintermute.tools.swiss_geo import query_swiss_geo
@@ -364,13 +365,18 @@ class ToolRegistry:
                 "function": {
                     "name": "fetch_webpage",
                     "description": (
-                        "Fetch and extract clean text from a public http/https URL; "
-                        "also extracts YouTube video metadata and transcripts."
+                        "Fetch and extract clean Markdown/text from a public http/https URL; "
+                        "also extracts YouTube video metadata and transcripts, and falls back to headless Playwright for JS-heavy pages."
                     ),
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "url": {"type": "string", "description": "Public http/https URL"},
+                            "use_browser": {
+                                "type": "boolean",
+                                "default": False,
+                                "description": "Use headless Playwright browser for JS-heavy SPAs or pages that fail plain HTTP fetch",
+                            },
                         },
                         "required": ["url"],
                     },
@@ -690,12 +696,50 @@ class ToolRegistry:
                 )
 
             if name == "fetch_webpage":
-                page = await fetch_url_text(
-                    str(arguments.get("url", "")),
-                    config=self._core.settings.yaml_config.web,
-                )
+                target_url = str(arguments.get("url", ""))
+                want_browser = bool(arguments.get("use_browser", False))
+                web_cfg = self._core.settings.yaml_config.web
+                used_browser = False
+
+                async def _run_browser() -> Any:
+                    return await fetch_url_with_browser(
+                        target_url,
+                        profile_dir=self._core.settings.browser_profile_dir,
+                        browsers_dir=self._core.settings.playwright_browsers_dir,
+                        timeout_seconds=max(20.0, web_cfg.timeout_seconds),
+                        max_chars=web_cfg.max_page_chars,
+                    )
+
+                if want_browser:
+                    page = await _run_browser()
+                    used_browser = True
+                else:
+                    plain_exc: Exception | None = None
+                    page = None
+                    try:
+                        page = await fetch_url_text(target_url, config=web_cfg)
+                    except Exception as exc:
+                        plain_exc = exc
+
+                    is_youtube = "youtube.com" in target_url.lower() or "youtu.be" in target_url.lower()
+                    too_thin = page is not None and not is_youtube and len(page.text.strip()) < 180
+                    if page is None or too_thin:
+                        try:
+                            page = await _run_browser()
+                            used_browser = True
+                        except Exception:
+                            if page is None and plain_exc is not None:
+                                raise plain_exc
+
+                assert page is not None
                 return json.dumps(
-                    {"url": page.url, "title": page.title, "text": page.text[:8000]}
+                    {
+                        "url": page.url,
+                        "title": page.title,
+                        "text": page.text[:8000],
+                        "used_browser": used_browser,
+                    },
+                    ensure_ascii=False,
                 )
 
             if name == "python_calc":

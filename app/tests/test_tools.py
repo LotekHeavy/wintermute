@@ -850,3 +850,81 @@ async def test_swiss_gov_news_search_mocked() -> None:
         assert item["date"] == "2026-12-04"
         assert item["publishers"] == ["Gruppe Verteidigung"]
         assert item["url"] == "https://www.news.admin.ch/de/newnsb/osze-lugano-armee"
+
+
+
+def test_clean_html_to_markdown_extracts_headings_and_lists() -> None:
+    from wintermute.tools.web_search import clean_html_to_text
+
+    html = """
+    <html><head><title>Wintermute Doku</title></head>
+    <body>
+      <nav><a href="/">Home</a></nav>
+      <main>
+        <article>
+          <h1>Architektur</h1>
+          <p>Wintermute ist ein lokaler KI-Assistent fuer Windows 11 mit Hybrid RAG, Web-Suche und autonomen Tools. Die gesamte Verarbeitung der Embeddings und Dokumente findet lokal auf der CPU statt, waehrend Gemma 4 12B dauerhaft im VRAM bleibt.</p>
+          <p>Die Anbindung des Web-Clients erfolgt sicher ueber einen Reverse SSH-Tunnel zum Hetzner-Server und liefert alle Chat-Antworten direkt per Server-Sent Events.</p>
+          <ul>
+            <li>Erster Punkt fuer die Liste mit ausreichend Kontext</li>
+            <li>Zweiter Punkt fuer die Liste mit weiteren Details</li>
+          </ul>
+        </article>
+      </main>
+      <script>console.log('ignore');</script>
+    </body></html>
+    """
+    title, md = clean_html_to_text(html)
+    assert title == "Wintermute Doku"
+    assert "# Architektur" in md
+    assert "Erster Punkt" in md
+    assert "console.log" not in md
+
+    # Tiny snippet falls back cleanly to BeautifulSoup text extraction
+    t2, txt2 = clean_html_to_text("<html><title>Mini</title><body><p>OK</p></body></html>")
+    assert t2 == "Mini"
+    assert "OK" in txt2
+
+
+@pytest.mark.asyncio
+async def test_fetch_webpage_browser_fallback_mocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from wintermute.tools.web_search import FetchedPage
+
+    settings = Settings(
+        wintermute_root=tmp_path,
+        wintermute_config_path=tmp_path / "app" / "config.yaml",
+        yaml_config=YAMLConfig(),
+    )
+    ensure_directories(settings)
+    core = WintermuteCore(settings=settings)
+    registry = ToolRegistry(core)
+
+    browser_calls: list[str] = []
+
+    async def _fake_plain(url: str, config=None):
+        return FetchedPage(url=url, title="SPA", text="Loading...")
+
+    async def _fake_browser(url: str, **kwargs):
+        browser_calls.append(url)
+        return FetchedPage(url=url, title="Rendered SPA", text="Full rendered SPA content.")
+
+    monkeypatch.setattr("wintermute.tools.local_tools.fetch_url_text", _fake_plain)
+    monkeypatch.setattr("wintermute.tools.local_tools.fetch_url_with_browser", _fake_browser)
+
+    res1 = json.loads(
+        await registry.execute("fetch_webpage", {"url": "https://example.ch/spa"})
+    )
+    assert res1["used_browser"] is True
+    assert res1["title"] == "Rendered SPA"
+    assert browser_calls == ["https://example.ch/spa"]
+
+    res2 = json.loads(
+        await registry.execute(
+            "fetch_webpage", {"url": "https://example.ch/app", "use_browser": True}
+        )
+    )
+    assert res2["used_browser"] is True
+    assert len(browser_calls) == 2
