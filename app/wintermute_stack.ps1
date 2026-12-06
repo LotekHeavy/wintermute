@@ -108,6 +108,7 @@ function Stop-PythonService {
 $ProxyPidFile = Join-Path $LogsDir "proxy.pid"
 $ApiPidFile = Join-Path $LogsDir "api_mcp.pid"
 $SshTunnelPidFile = Join-Path $LogsDir "ssh_tunnel.pid"
+$CliPidFile = Join-Path $LogsDir "cli.pid"
 $EnvFilePath = Join-Path $AppDir ".env"
 
 function Read-DotEnv {
@@ -229,6 +230,35 @@ function Stop-SshTunnel {
     }
 }
 
+function Stop-CliChat {
+    $stopped = $false
+    if (Test-Path $CliPidFile) {
+        $rawPid = (Get-Content $CliPidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+        Remove-Item $CliPidFile -Force -ErrorAction SilentlyContinue
+        if ($rawPid -match '^\d+$') {
+            $pidVal = [int]$rawPid
+            $proc = Get-Process -Id $pidVal -ErrorAction SilentlyContinue
+            if ($proc) {
+                Write-Host "Stopping Wintermute CLI Chat (PID $pidVal)..."
+                Stop-Process -Id $pidVal -Force -ErrorAction SilentlyContinue
+                $stopped = $true
+            }
+        }
+    }
+
+    $cliProcs = Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine -match 'cli\.py\s+chat' }
+    foreach ($p in $cliProcs) {
+        Write-Host "Stopping Wintermute CLI Chat (PID $($p.ProcessId))..."
+        Stop-Process -Id ([int]$p.ProcessId) -Force -ErrorAction SilentlyContinue
+        $stopped = $true
+    }
+
+    if (-not $stopped) {
+        Write-Host "Wintermute CLI Chat is not running."
+    }
+}
+
 switch ($Action) {
     "start" {
         & $StartLlamaScript -Action start
@@ -246,20 +276,25 @@ switch ($Action) {
 
         if (-not $NoChat) {
             Write-Host "`nLaunching Wintermute CLI Chat...`n" -ForegroundColor Cyan
-            Push-Location $AppDir
-            $chatExit = 0
-            try {
-                & $VenvPython cli.py chat
-                $chatExit = $LASTEXITCODE
-            } finally {
-                Pop-Location
+            $cliProc = Start-Process -FilePath $VenvPython `
+                -ArgumentList @("cli.py", "chat") `
+                -WorkingDirectory $AppDir `
+                -NoNewWindow `
+                -PassThru
+            Set-Content -Path $CliPidFile -Value $cliProc.Id -Encoding ASCII
+            $cliProc.WaitForExit()
+            $stoppedExternally = -not (Test-Path $CliPidFile)
+            Remove-Item $CliPidFile -Force -ErrorAction SilentlyContinue
+            if ($stoppedExternally) {
+                exit 0
             }
-            if ($chatExit -ne 0) {
-                exit $chatExit
+            if ($cliProc.ExitCode -ne 0) {
+                exit $cliProc.ExitCode
             }
         }
     }
     "stop" {
+        Stop-CliChat
         Stop-SshTunnel
         Stop-PythonService -Name "Remote API & MCP" -Port 8082 -PidFile $ApiPidFile
         Stop-PythonService -Name "VS Code Proxy" -Port 8081 -PidFile $ProxyPidFile
