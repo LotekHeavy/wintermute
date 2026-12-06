@@ -92,6 +92,26 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=256)
 
 
+@app.get("/manifest.webmanifest")
+async def web_manifest() -> FileResponse:
+    return FileResponse(
+        _STATIC_DIR / "manifest.webmanifest",
+        media_type="application/manifest+json",
+    )
+
+
+@app.get("/sw.js")
+async def service_worker() -> FileResponse:
+    return FileResponse(
+        _STATIC_DIR / "sw.js",
+        media_type="application/javascript",
+        headers={
+            "Service-Worker-Allowed": "/",
+            "Cache-Control": "no-cache",
+        },
+    )
+
+
 @app.get("/login")
 async def login_page(request: Request) -> Response:
     if _current_user(request):
@@ -182,7 +202,7 @@ async def _proxy_json(
     except httpx.HTTPError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Heim-Wintermute nicht erreichbar: {exc}",
+            detail=f"Wintermute-Node nicht erreichbar: {exc}",
         ) from exc
 
     try:
@@ -296,7 +316,7 @@ async def api_chat(
                             yield chunk
         except httpx.HTTPError as exc:
             err = json.dumps(
-                {"type": "error", "detail": f"Heim-Wintermute nicht erreichbar: {exc}"}
+                {"type": "error", "detail": f"Wintermute-Node nicht erreichbar: {exc}"}
             )
             yield f"data: {err}\n\ndata: [DONE]\n\n".encode("utf-8")
 

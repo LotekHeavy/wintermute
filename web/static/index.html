@@ -2,7 +2,14 @@
 <html lang="de" data-theme="dark">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#0B0D10">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/png" href="/static/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
   <title>Wintermute :: Web-Chat</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
@@ -13,7 +20,7 @@
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-top">
         <div class="sidebar-brand">
-          <span>Wintermute</span>
+          <span class="brand-label"><span class="brand-dot"></span>WINTERMUTE</span>
           <button id="saveNowBtn" class="icon-btn" type="button" title="Chat speichern">💾</button>
         </div>
         <button id="newChatBtn" class="new-chat-btn" type="button">+ Neuer Chat</button>
@@ -25,8 +32,11 @@
       <div class="sidebar-footer">
         <div class="health-row">
           <span id="healthDot" class="status-dot"></span>
-          <span id="healthText" class="muted">Prüfe Verbindung...</span>
+          <span id="healthText" class="muted">Prüfe Uplink...</span>
         </div>
+        <button id="installPwaBtn" class="install-pwa-btn" type="button" hidden>
+          + App installieren
+        </button>
         <div class="footer-controls">
           <button id="themeBtn" class="icon-btn" type="button">Theme</button>
           <button id="logoutBtn" class="icon-btn danger" type="button">Abmelden</button>
@@ -37,14 +47,14 @@
     <main class="chat-main">
       <header class="chat-header">
         <div class="header-left">
-          <button id="mobileMenuBtn" class="icon-btn mobile-menu-btn" type="button">☰</button>
+          <button id="sidebarToggleBtn" class="icon-btn" type="button" title="Sidebar ein-/ausblenden">☰</button>
           <span id="chatTitle" class="chat-header-title">Neuer Chat</span>
         </div>
         <div id="headerPills" class="header-pills"></div>
       </header>
 
       <div id="offlineBanner" class="offline-banner" hidden>
-        <span id="offlineBannerText">Heim-PC / Wintermute nicht erreichbar.</span>
+        <span id="offlineBannerText">Wintermute-Node offline.</span>
         <button id="retryHealthBtn" class="retry-btn" type="button">Neu prüfen</button>
       </div>
 
@@ -54,7 +64,13 @@
 
       <footer class="composer-wrap">
         <div class="composer-card">
-          <div class="params-bar">
+          <div class="mobile-params-row">
+            <button id="paramsToggleBtn" class="params-toggle-btn" type="button" aria-expanded="false">
+              ⚙ Optionen (<span id="paramsSummary">Auto</span>)
+            </button>
+          </div>
+
+          <div id="paramsBar" class="params-bar">
             <label class="param-group" title="Thinking / Reasoning Modus">
               <span>Thinking:</span>
               <select id="modeSelect">
@@ -99,7 +115,7 @@
             <textarea
               id="promptInput"
               rows="1"
-              placeholder="Nachricht an Wintermute... (Enter = Senden, Shift+Enter = Umbruch)"
+              placeholder="Nachricht an Wintermute..."
             ></textarea>
             <button id="sendBtn" class="send-btn" type="button">Senden</button>
           </div>

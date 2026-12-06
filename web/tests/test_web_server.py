@@ -29,6 +29,36 @@ def _configure_web_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("WEB_COOKIE_SECURE", "false")
     monkeypatch.setenv("WEB_ALLOWED_ORIGINS", "https://wintermute.heavy.ch")
     clear_web_settings_cache()
+
+
+def test_pwa_manifest_service_worker_and_icons() -> None:
+    client = TestClient(server.app)
+
+    manifest_resp = client.get("/manifest.webmanifest")
+    assert manifest_resp.status_code == 200
+    assert "application/manifest+json" in manifest_resp.headers["content-type"]
+    manifest = manifest_resp.json()
+    assert manifest["name"] == "Wintermute"
+    assert manifest["display"] == "standalone"
+    assert manifest["background_color"] == "#0B0D10"
+    assert len(manifest["icons"]) >= 3
+
+    sw_resp = client.get("/sw.js")
+    assert sw_resp.status_code == 200
+    assert sw_resp.headers.get("service-worker-allowed") == "/"
+    assert sw_resp.headers.get("cache-control") == "no-cache"
+    assert "wintermute-shell-" in sw_resp.text
+
+    for icon_path in (
+        "/static/icons/icon-192.png",
+        "/static/icons/icon-512.png",
+        "/static/icons/icon-maskable-512.png",
+        "/static/icons/apple-touch-icon.png",
+    ):
+        icon_resp = client.get(icon_path)
+        assert icon_resp.status_code == 200
+        assert icon_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
     server._rate_limiter._attempts.clear()
 
 
@@ -100,6 +130,36 @@ def test_login_auth_logout_and_rate_limit(monkeypatch: pytest.MonkeyPatch) -> No
     clear_web_settings_cache()
 
 
+def test_pwa_manifest_service_worker_and_icons() -> None:
+    client = TestClient(server.app)
+
+    manifest_resp = client.get("/manifest.webmanifest")
+    assert manifest_resp.status_code == 200
+    assert "application/manifest+json" in manifest_resp.headers["content-type"]
+    manifest = manifest_resp.json()
+    assert manifest["name"] == "Wintermute"
+    assert manifest["display"] == "standalone"
+    assert manifest["background_color"] == "#0B0D10"
+    assert len(manifest["icons"]) >= 3
+
+    sw_resp = client.get("/sw.js")
+    assert sw_resp.status_code == 200
+    assert sw_resp.headers.get("service-worker-allowed") == "/"
+    assert sw_resp.headers.get("cache-control") == "no-cache"
+    assert "wintermute-shell-" in sw_resp.text
+
+    for icon_path in (
+        "/static/icons/icon-192.png",
+        "/static/icons/icon-512.png",
+        "/static/icons/icon-maskable-512.png",
+        "/static/icons/apple-touch-icon.png",
+    ):
+        icon_resp = client.get(icon_path)
+        assert icon_resp.status_code == 200
+        assert icon_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+
 def test_health_online_and_offline_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     _configure_web_env(monkeypatch)
     client = TestClient(server.app)
@@ -127,6 +187,36 @@ def test_health_online_and_offline_fallback(monkeypatch: pytest.MonkeyPatch) -> 
     assert offline.json()["online"] is False
 
     clear_web_settings_cache()
+
+
+def test_pwa_manifest_service_worker_and_icons() -> None:
+    client = TestClient(server.app)
+
+    manifest_resp = client.get("/manifest.webmanifest")
+    assert manifest_resp.status_code == 200
+    assert "application/manifest+json" in manifest_resp.headers["content-type"]
+    manifest = manifest_resp.json()
+    assert manifest["name"] == "Wintermute"
+    assert manifest["display"] == "standalone"
+    assert manifest["background_color"] == "#0B0D10"
+    assert len(manifest["icons"]) >= 3
+
+    sw_resp = client.get("/sw.js")
+    assert sw_resp.status_code == 200
+    assert sw_resp.headers.get("service-worker-allowed") == "/"
+    assert sw_resp.headers.get("cache-control") == "no-cache"
+    assert "wintermute-shell-" in sw_resp.text
+
+    for icon_path in (
+        "/static/icons/icon-192.png",
+        "/static/icons/icon-512.png",
+        "/static/icons/icon-maskable-512.png",
+        "/static/icons/apple-touch-icon.png",
+    ):
+        icon_resp = client.get(icon_path)
+        assert icon_resp.status_code == 200
+        assert icon_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
 
 
 def test_sessions_proxy_and_sse_chat(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -176,3 +266,33 @@ def test_sessions_proxy_and_sse_chat(monkeypatch: pytest.MonkeyPatch) -> None:
         assert lines[2][5:].strip() == "[DONE]"
 
     clear_web_settings_cache()
+
+
+def test_pwa_manifest_service_worker_and_icons() -> None:
+    client = TestClient(server.app)
+
+    manifest_resp = client.get("/manifest.webmanifest")
+    assert manifest_resp.status_code == 200
+    assert "application/manifest+json" in manifest_resp.headers["content-type"]
+    manifest = manifest_resp.json()
+    assert manifest["name"] == "Wintermute"
+    assert manifest["display"] == "standalone"
+    assert manifest["background_color"] == "#0B0D10"
+    assert len(manifest["icons"]) >= 3
+
+    sw_resp = client.get("/sw.js")
+    assert sw_resp.status_code == 200
+    assert sw_resp.headers.get("service-worker-allowed") == "/"
+    assert sw_resp.headers.get("cache-control") == "no-cache"
+    assert "wintermute-shell-" in sw_resp.text
+
+    for icon_path in (
+        "/static/icons/icon-192.png",
+        "/static/icons/icon-512.png",
+        "/static/icons/icon-maskable-512.png",
+        "/static/icons/apple-touch-icon.png",
+    ):
+        icon_resp = client.get(icon_path)
+        assert icon_resp.status_code == 200
+        assert icon_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+

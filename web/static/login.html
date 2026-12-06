@@ -2,7 +2,14 @@
 <html lang="de" data-theme="dark">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#0B0D10">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/png" href="/static/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
   <title>Wintermute :: Login</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
@@ -12,7 +19,7 @@
       <div class="brand-mark">W</div>
       <div>
         <h1>Wintermute</h1>
-        <p class="muted">Lokaler KI-Assistent · Remote Uplink</p>
+        <p class="muted">NEURAL CORE // REMOTE UPLINK</p>
       </div>
     </div>
 
@@ -31,6 +38,9 @@
   </main>
 
   <script>
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
     const form = document.getElementById("loginForm");
     const errEl = document.getElementById("loginError");
     const btn = document.getElementById("loginBtn");

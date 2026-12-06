@@ -1,5 +1,9 @@
 import { escapeHtml, renderMarkdown } from "/static/markdown.js";
 
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+
 const state = {
   sessionId: null,
   title: "Neuer Chat",
@@ -10,6 +14,7 @@ const state = {
   llmOnline: false,
   streaming: false,
   abortController: null,
+  deferredInstallPrompt: null,
   params: {
     mode: "auto",
     temperature: null, // null => router default
@@ -23,13 +28,14 @@ const state = {
 const el = {
   sidebar: document.getElementById("sidebar"),
   backdrop: document.getElementById("sidebarBackdrop"),
-  mobileMenuBtn: document.getElementById("mobileMenuBtn"),
+  sidebarToggleBtn: document.getElementById("sidebarToggleBtn"),
   newChatBtn: document.getElementById("newChatBtn"),
   saveNowBtn: document.getElementById("saveNowBtn"),
   sessionSearch: document.getElementById("sessionSearch"),
   sessionList: document.getElementById("sessionList"),
   healthDot: document.getElementById("healthDot"),
   healthText: document.getElementById("healthText"),
+  installPwaBtn: document.getElementById("installPwaBtn"),
   themeBtn: document.getElementById("themeBtn"),
   logoutBtn: document.getElementById("logoutBtn"),
   chatTitle: document.getElementById("chatTitle"),
@@ -39,6 +45,9 @@ const el = {
   retryHealthBtn: document.getElementById("retryHealthBtn"),
   messagesWrap: document.getElementById("messagesWrap"),
   messagesInner: document.getElementById("messagesInner"),
+  paramsToggleBtn: document.getElementById("paramsToggleBtn"),
+  paramsSummary: document.getElementById("paramsSummary"),
+  paramsBar: document.getElementById("paramsBar"),
   modeSelect: document.getElementById("modeSelect"),
   tempSlider: document.getElementById("tempSlider"),
   tempVal: document.getElementById("tempVal"),
@@ -54,20 +63,61 @@ const el = {
 function setTheme(theme) {
   document.documentElement.setAttribute("data-theme", theme);
   localStorage.setItem("wintermute_theme", theme);
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute("content", theme === "light" ? "#F4F7FA" : "#0B0D10");
+  }
 }
 
 setTheme(localStorage.getItem("wintermute_theme") || "dark");
+
+function isMobileViewport() {
+  return window.matchMedia("(max-width: 820px)").matches;
+}
+
+if (!isMobileViewport() && localStorage.getItem("wintermute_sidebar_collapsed") === "1") {
+  el.sidebar.classList.add("collapsed");
+}
 
 function closeMobileSidebar() {
   el.sidebar.classList.remove("open");
   el.backdrop.classList.remove("open");
 }
 
-el.mobileMenuBtn.addEventListener("click", () => {
-  el.sidebar.classList.toggle("open");
-  el.backdrop.classList.toggle("open");
+el.sidebarToggleBtn.addEventListener("click", () => {
+  if (isMobileViewport()) {
+    el.sidebar.classList.toggle("open");
+    el.backdrop.classList.toggle("open");
+  } else {
+    const collapsed = el.sidebar.classList.toggle("collapsed");
+    localStorage.setItem("wintermute_sidebar_collapsed", collapsed ? "1" : "0");
+  }
 });
 el.backdrop.addEventListener("click", closeMobileSidebar);
+
+el.paramsToggleBtn.addEventListener("click", () => {
+  const open = el.paramsBar.classList.toggle("open");
+  el.paramsToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+});
+
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  state.deferredInstallPrompt = e;
+  el.installPwaBtn.hidden = false;
+});
+
+el.installPwaBtn.addEventListener("click", async () => {
+  if (!state.deferredInstallPrompt) return;
+  state.deferredInstallPrompt.prompt();
+  await state.deferredInstallPrompt.userChoice.catch(() => {});
+  state.deferredInstallPrompt = null;
+  el.installPwaBtn.hidden = true;
+});
+
+window.addEventListener("appinstalled", () => {
+  state.deferredInstallPrompt = null;
+  el.installPwaBtn.hidden = true;
+});
 
 el.themeBtn.addEventListener("click", () => {
   const cur = document.documentElement.getAttribute("data-theme") || "dark";
@@ -96,14 +146,20 @@ function updateHeaderPills() {
   const p = state.params;
   const pills = [];
   if (state.capabilities?.model) pills.push(state.capabilities.model);
-  pills.push(`Thinking: ${p.mode}`);
-  pills.push(`Temp: ${p.temperature === null ? "Auto" : p.temperature.toFixed(2)}`);
+  pills.push(`Thinking:${p.mode}`);
+  pills.push(`Temp:${p.temperature === null ? "auto" : p.temperature.toFixed(2)}`);
   if (p.useRag) pills.push("RAG");
-  if (p.webMode !== "off") pills.push(`Web: ${p.webMode}`);
+  if (p.webMode !== "off") pills.push(`Web:${p.webMode}`);
   if (p.enableTools) pills.push("Tools");
   el.headerPills.innerHTML = pills
     .map((txt) => `<span class="pill">${escapeHtml(txt)}</span>`)
     .join("");
+
+  const summaryParts = [p.mode];
+  if (p.useRag) summaryParts.push("RAG");
+  if (p.webMode !== "off") summaryParts.push(`Web:${p.webMode}`);
+  if (!p.enableTools) summaryParts.push("NoTools");
+  el.paramsSummary.textContent = summaryParts.join(" · ");
 }
 
 function renderSessions() {
@@ -112,7 +168,7 @@ function renderSessions() {
     (s) => !q || (s.title || "").toLowerCase().includes(q)
   );
   if (!filtered.length) {
-    el.sessionList.innerHTML = `<div class="muted" style="padding:12px;font-size:0.85rem;">Keine gespeicherten Chats.</div>`;
+    el.sessionList.innerHTML = `<div class="muted" style="padding:12px;font-size:0.84rem;">Keine gespeicherten Chats.</div>`;
     return;
   }
   el.sessionList.innerHTML = filtered
@@ -133,13 +189,18 @@ function renderSessions() {
 function renderMessages() {
   el.chatTitle.textContent = state.title;
   if (!state.messages.length) {
-    const modelName = state.capabilities?.model || "Gemma 4 12B";
+    const modelName = state.capabilities?.model || "gemma-4-12b";
     const toolCount = state.capabilities?.tools?.length || 0;
     el.messagesInner.innerHTML = `
       <div class="welcome-box">
-        <h2>Wintermute Web-Chat</h2>
-        <p>Verbunden mit deinem lokalen <strong>${escapeHtml(modelName)}</strong> (${toolCount} Tools verfügbar).<br>
-        Starte einen neuen Chat oder wähle links eine gespeicherte Konversation.</p>
+        <div class="welcome-kicker">WINTERMUTE // LOCAL NEURAL CORE</div>
+        <h2>Bereit für deinen Prompt</h2>
+        <p>Verbunden mit <span class="mono">${escapeHtml(modelName)}</span> (${toolCount} lokale Tools &amp; MCP aktiv). Starte eine neue Anfrage oder wähle einen gespeicherten Chat.</p>
+        <div class="starter-grid">
+          <button type="button" class="starter-chip" data-prompt="Fasse die aktuellen System-Metriken des Wintermute-Nodes zusammen.">System-Metriken prüfen</button>
+          <button type="button" class="starter-chip" data-prompt="Durchsuche mein lokales RAG nach aktuellen Notizen.">Lokales RAG durchsuchen</button>
+          <button type="button" class="starter-chip" data-prompt="Analysiere folgendes Architektur-Problem Schritt für Schritt: ">Architektur-Analyse</button>
+        </div>
       </div>`;
     return;
   }
@@ -195,6 +256,13 @@ function renderMessages() {
 }
 
 el.messagesInner.addEventListener("click", async (e) => {
+  const starter = e.target.closest(".starter-chip");
+  if (starter) {
+    el.promptInput.value = starter.dataset.prompt || "";
+    autoResizeInput();
+    el.promptInput.focus();
+    return;
+  }
   const btn = e.target.closest(".copy-code-btn");
   if (!btn) return;
   const codeEl = btn.closest(".code-block")?.querySelector("pre code");
@@ -217,8 +285,13 @@ async function refreshSessions() {
   }
 }
 
-const _DEFAULT_PLACEHOLDER =
-  "Nachricht an Wintermute... (Enter = Senden, Shift+Enter = Umbruch)";
+const _DEFAULT_PLACEHOLDER = isTouchDevice()
+  ? "Nachricht an Wintermute..."
+  : "Nachricht an Wintermute... (Enter = Senden, Shift+Enter = Umbruch)";
+
+function isTouchDevice() {
+  return window.matchMedia("(pointer: coarse)").matches;
+}
 
 function applyConnectionState(online, llmOk) {
   const wasOffline = state.online === false;
@@ -227,36 +300,36 @@ function applyConnectionState(online, llmOk) {
 
   if (!online) {
     el.healthDot.className = "status-dot offline";
-    el.healthText.textContent = "Heim-PC offline";
+    el.healthText.textContent = "Wintermute-LLM offline";
     el.offlineBanner.hidden = false;
     el.offlineBanner.classList.remove("warn");
     el.offlineBannerText.textContent =
-      "Heim-PC / Wintermute nicht erreichbar (SSH-Tunnel inaktiv). Starte Start_Wintermute.bat auf deinem PC.";
+      "Wintermute-Node offline (Uplink / SSH-Tunnel inaktiv). Starte Start_Wintermute.bat lokal.";
     if (!state.streaming) {
       el.sendBtn.disabled = true;
     }
     el.promptInput.placeholder =
-      "Wintermute ist aktuell offline — starte Start_Wintermute.bat auf deinem Heim-PC...";
+      "Wintermute-Node offline — starte Start_Wintermute.bat lokal...";
     return;
   }
 
   if (!llmOk) {
-    el.healthDot.className = "status-dot offline";
-    el.healthText.textContent = "API online (LLM aus)";
+    el.healthDot.className = "status-dot warn";
+    el.healthText.textContent = "Uplink aktiv (LLM gestoppt)";
     el.offlineBanner.hidden = false;
     el.offlineBanner.classList.add("warn");
     el.offlineBannerText.textContent =
-      "Wintermute-API verbunden, aber llama-server.exe läuft nicht.";
+      "Wintermute-Uplink verbunden, aber llama-server.exe ist gestoppt.";
     if (!state.streaming) {
       el.sendBtn.disabled = true;
     }
     el.promptInput.placeholder =
-      "llama-server.exe ist auf dem Heim-PC gestoppt...";
+      "Wintermute-LLM (llama-server.exe) ist gestoppt...";
     return;
   }
 
   el.healthDot.className = "status-dot online";
-  el.healthText.textContent = "Heim-LLM online";
+  el.healthText.textContent = "Wintermute-LLM online";
   el.offlineBanner.hidden = true;
   el.offlineBanner.classList.remove("warn");
   el.sendBtn.disabled = false;
@@ -278,7 +351,7 @@ async function refreshHealth() {
 }
 
 el.retryHealthBtn.addEventListener("click", () => {
-  el.offlineBannerText.textContent = "Prüfe Verbindung zum Heim-PC...";
+  el.offlineBannerText.textContent = "Prüfe Uplink zu Wintermute...";
   refreshHealth();
 });
 
@@ -434,7 +507,7 @@ function autoResizeInput() {
 
 el.promptInput.addEventListener("input", autoResizeInput);
 el.promptInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
+  if (e.key === "Enter" && !e.shiftKey && !isTouchDevice()) {
     e.preventDefault();
     sendMessage();
   }
@@ -584,6 +657,7 @@ async function sendMessage() {
   }
 }
 
+el.promptInput.placeholder = _DEFAULT_PLACEHOLDER;
 updateHeaderPills();
 renderMessages();
 loadCapabilities();
