@@ -1,8 +1,8 @@
-const CACHE_NAME = "wintermute-shell-v2";
+const CACHE_NAME = "wintermute-shell-v3";
 const SHELL_ASSETS = [
   "/manifest.webmanifest",
-  "/static/styles.css",
-  "/static/app.js",
+  "/static/styles.css?v=3",
+  "/static/app.js?v=3",
   "/static/markdown.js",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png"
@@ -50,18 +50,20 @@ self.addEventListener("fetch", (event) => {
     url.pathname.startsWith("/static/") ||
     url.pathname === "/manifest.webmanifest"
   ) {
+    // Network-first with cache fallback so UI updates apply immediately
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
-        const cached = await cache.match(req);
-        const networkPromise = fetch(req)
-          .then((res) => {
-            if (res && res.ok) {
-              cache.put(req, res.clone());
-            }
-            return res;
-          })
-          .catch(() => cached);
-        return cached || networkPromise;
+        try {
+          const res = await fetch(req);
+          if (res && res.ok) {
+            cache.put(req, res.clone());
+          }
+          return res;
+        } catch (_err) {
+          const cached = await cache.match(req);
+          if (cached) return cached;
+          throw _err;
+        }
       })
     );
   }
