@@ -11,7 +11,7 @@
   <link rel="icon" type="image/png" href="/static/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
   <title>Wintermute :: Web-Chat</title>
-  <link rel="stylesheet" href="/static/styles.css?v=4">
+  <link rel="stylesheet" href="/static/styles.css?v=5">
 </head>
 <body>
   <div id="sidebarBackdrop" class="sidebar-backdrop"></div>
@@ -30,11 +30,17 @@
       <div id="sessionList" class="session-list"></div>
 
       <div class="sidebar-footer">
+        <div class="user-row">
+          <span id="userDisplayName" class="user-name">-</span>
+          <span id="userRoleBadge" class="role-badge">USER</span>
+        </div>
         <div class="health-row">
           <span id="healthDot" class="status-dot"></span>
           <span id="healthText" class="muted">Prüfe Uplink...</span>
         </div>
         <div class="footer-controls">
+          <button id="accountBtn" class="icon-btn" type="button">Konto</button>
+          <button id="adminUsersBtn" class="icon-btn" type="button" hidden>Benutzer</button>
           <button id="themeBtn" class="icon-btn" type="button">Theme</button>
           <button id="logoutBtn" class="icon-btn danger" type="button">Abmelden</button>
         </div>
@@ -121,6 +127,109 @@
     </main>
   </div>
 
-  <script type="module" src="/static/app.js?v=4"></script>
+  <!-- Account Modal -->
+  <dialog id="accountModal" class="wm-modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Mein Konto &amp; Prompt</h3>
+        <button id="closeAccountModal" class="icon-btn" type="button" aria-label="Schliessen">✕</button>
+      </div>
+
+      <form id="accountForm" class="modal-form">
+        <label class="field">
+          <span>Echter Name</span>
+          <input id="accFullName" type="text" maxlength="120" placeholder="z. B. Marcel Häfner">
+        </label>
+        <label class="field">
+          <span>E-Mail</span>
+          <input id="accEmail" type="email" maxlength="160" placeholder="name@example.ch">
+        </label>
+        <label class="field">
+          <span>Persönlicher Zusatz-Prompt (optional)</span>
+          <textarea id="accCustomPrompt" rows="3" maxlength="4000" placeholder="Optionale Anweisungen für deine Chats (z. B. Sprache, Stil, Fachgebiet)..."></textarea>
+        </label>
+        <p id="accMsg" class="modal-msg" hidden></p>
+        <button type="submit" class="btn-primary">Profil speichern</button>
+      </form>
+
+      <hr class="modal-sep">
+
+      <form id="passwordForm" class="modal-form">
+        <h4 class="modal-subtitle">Passwort ändern</h4>
+        <label class="field">
+          <span>Aktuelles Passwort</span>
+          <input id="pwdCurrent" type="password" required autocomplete="current-password">
+        </label>
+        <label class="field">
+          <span>Neues Passwort (mind. 8 Zeichen)</span>
+          <input id="pwdNew" type="password" required minlength="8" autocomplete="new-password">
+        </label>
+        <label class="field">
+          <span>Neues Passwort bestätigen</span>
+          <input id="pwdConfirm" type="password" required minlength="8" autocomplete="new-password">
+        </label>
+        <p id="pwdMsg" class="modal-msg" hidden></p>
+        <button type="submit" class="btn-primary">Passwort ändern</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Admin Users Modal -->
+  <dialog id="adminModal" class="wm-modal">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3>Benutzerverwaltung (Admin)</h3>
+        <button id="closeAdminModal" class="icon-btn" type="button" aria-label="Schliessen">✕</button>
+      </div>
+
+      <div id="adminUsersList" class="admin-users-list"></div>
+
+      <hr class="modal-sep">
+
+      <form id="adminUserForm" class="modal-form">
+        <div class="modal-header-sub">
+          <h4 id="adminFormTitle" class="modal-subtitle">+ Neuen Benutzer anlegen</h4>
+          <button id="adminCancelEditBtn" class="icon-btn" type="button" hidden>Neu anlegen</button>
+        </div>
+        <div class="form-grid">
+          <label class="field">
+            <span>Loginname *</span>
+            <input id="admUsername" type="text" required minlength="2" maxlength="32" placeholder="z. B. anna">
+          </label>
+          <label class="field">
+            <span>Echter Name</span>
+            <input id="admFullName" type="text" maxlength="120" placeholder="Anna Muster">
+          </label>
+          <label class="field">
+            <span>E-Mail</span>
+            <input id="admEmail" type="email" maxlength="160" placeholder="anna@example.ch">
+          </label>
+          <label class="field">
+            <span>Rolle</span>
+            <select id="admRole">
+              <option value="user">user</option>
+              <option value="admin">admin</option>
+            </select>
+          </label>
+          <label class="field">
+            <span id="admPwdLabel">Passwort * (mind. 8 Zeichen)</span>
+            <input id="admPassword" type="password" minlength="8" autocomplete="new-password">
+          </label>
+          <label class="field checkbox-field">
+            <input id="admActive" type="checkbox" checked>
+            <span>Account aktiv</span>
+          </label>
+        </div>
+        <label class="field">
+          <span>Individueller Prompt (optional)</span>
+          <textarea id="admCustomPrompt" rows="2" maxlength="4000" placeholder="Optionaler Standard-Prompt für diesen Benutzer..."></textarea>
+        </label>
+        <p id="admMsg" class="modal-msg" hidden></p>
+        <button id="admSubmitBtn" type="submit" class="btn-primary">Benutzer anlegen</button>
+      </form>
+    </div>
+  </dialog>
+
+  <script type="module" src="/static/app.js?v=5"></script>
 </body>
 </html>

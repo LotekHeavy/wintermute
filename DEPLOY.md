@@ -92,6 +92,8 @@ Diese Anleitung beschreibt die Einrichtung mit **Reverse SSH-Tunnel** (kein offe
    - `WEB_ALLOWED_ORIGINS=https://wintermute.heavy.ch`
 5. **Container bauen und starten (Port `127.0.0.1:8091` im `core-net`):**
    ```bash
+   mkdir -p /opt/docker/wintermute/data
+   sudo chown 1000:1000 /opt/docker/wintermute/data
    docker compose up -d --build
    docker compose ps
    ```
