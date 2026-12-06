@@ -594,36 +594,6 @@ class ToolRegistry:
             {
                 "type": "function",
                 "function": {
-                    "name": "swiss_company",
-                    "description": (
-                        "Query the Swiss commercial register (Zefix) for company details, UID, legal form, "
-                        "address, purpose, and status. If not_configured or unavailable, fall back to web_search or swiss_directory."
-                    ),
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "name": {
-                                "type": "string",
-                                "description": "Company name (e.g. 'Migros', 'SBB AG')",
-                            },
-                            "uid": {
-                                "type": "string",
-                                "description": "Swiss UID number (e.g. 'CHE-105.909.036')",
-                            },
-                            "canton": {
-                                "type": "string",
-                                "description": "Optional 2-letter Swiss canton code (e.g. 'ZH', 'BE')",
-                            },
-                            "active_only": {"type": "boolean", "default": True},
-                            "limit": {"type": "integer", "default": 5},
-                        },
-                        "required": [],
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
                     "name": "swiss_gov_news",
                     "description": (
                         "Search official press releases of the Swiss Federal Administration (Bundesrat / Bund, "
@@ -657,6 +627,43 @@ class ToolRegistry:
                 },
             },
         ]
+
+        if (
+            self._core.settings.zefix_api_username.strip()
+            and self._core.settings.zefix_api_password.strip()
+        ):
+            tools.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "swiss_company",
+                        "description": (
+                            "Query the Swiss commercial register (Zefix) for company details, UID, legal form, "
+                            "address, purpose, and status. If unavailable, fall back to web_search or swiss_directory."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": "string",
+                                    "description": "Company name (e.g. 'Migros', 'SBB AG')",
+                                },
+                                "uid": {
+                                    "type": "string",
+                                    "description": "Swiss UID number (e.g. 'CHE-105.909.036')",
+                                },
+                                "canton": {
+                                    "type": "string",
+                                    "description": "Optional 2-letter Swiss canton code (e.g. 'ZH', 'BE')",
+                                },
+                                "active_only": {"type": "boolean", "default": True},
+                                "limit": {"type": "integer", "default": 5},
+                            },
+                            "required": [],
+                        },
+                    },
+                }
+            )
 
         return tools
 

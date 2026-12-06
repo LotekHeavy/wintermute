@@ -279,9 +279,21 @@ async def test_no_local_fs_or_shell_tools_exposed(tmp_path: Path) -> None:
         "swiss_geo",
         "wikipedia",
         "swiss_directory",
-        "swiss_company",
         "swiss_gov_news",
     }
+
+    settings_with_zefix = Settings(
+        wintermute_root=tmp_path,
+        wintermute_config_path=tmp_path / "app" / "config.yaml",
+        yaml_config=YAMLConfig(),
+        zefix_api_username="u",
+        zefix_api_password="p",
+    )
+    core_with_zefix = WintermuteCore(settings=settings_with_zefix)
+    names_with_zefix = {
+        t["function"]["name"] for t in ToolRegistry(core_with_zefix).openai_tools()
+    }
+    assert "swiss_company" in names_with_zefix
 
     for removed in ("list_local_dir", "read_local_file", "write_sandbox_file"):
         res = json.loads(await registry.execute(removed, {"path": "."}))
