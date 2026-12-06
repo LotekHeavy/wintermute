@@ -600,6 +600,23 @@ html, body {
   margin-top: 10px;
 }
 
+.sources-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.sources-label {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+
 .badge {
   font-family: var(--mono);
   font-size: 0.72rem;
