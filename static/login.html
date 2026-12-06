@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="de" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#0B0D10">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/png" href="/static/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+  <title>Wintermute :: Login</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body class="login-body">
+  <main class="login-card">
+    <div class="login-brand">
+      <div class="brand-mark">W</div>
+      <div>
+        <h1>Wintermute</h1>
+        <p class="muted">NEURAL CORE // REMOTE UPLINK</p>
+      </div>
+    </div>
+
+    <form id="loginForm" class="login-form" autocomplete="on">
+      <label class="field">
+        <span>Benutzername</span>
+        <input id="username" name="username" type="text" required autocomplete="username" autofocus>
+      </label>
+      <label class="field">
+        <span>Passwort</span>
+        <input id="password" name="password" type="password" required autocomplete="current-password">
+      </label>
+      <p id="loginError" class="login-error" hidden></p>
+      <button id="loginBtn" type="submit" class="btn-primary">Anmelden</button>
+    </form>
+  </main>
+
+  <script>
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+    const form = document.getElementById("loginForm");
+    const errEl = document.getElementById("loginError");
+    const btn = document.getElementById("loginBtn");
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errEl.hidden = true;
+      btn.disabled = true;
+      btn.textContent = "Prüfe...";
+      try {
+        const res = await fetch("/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: document.getElementById("username").value.trim(),
+            password: document.getElementById("password").value,
+          }),
+        });
+        if (res.ok) {
+          window.location.href = "/";
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        errEl.textContent = data.detail || "Anmeldung fehlgeschlagen.";
+        errEl.hidden = false;
+      } catch (_err) {
+        errEl.textContent = "Netzwerkfehler bei der Anmeldung.";
+        errEl.hidden = false;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Anmelden";
+      }
+    });
+  </script>
+</body>
+</html>
