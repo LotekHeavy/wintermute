@@ -275,6 +275,7 @@ async def test_no_local_fs_or_shell_tools_exposed(tmp_path: Path) -> None:
         "ingest_web_resources",
         "get_weather",
         "fetch_rss_feeds",
+        "swiss_transport",
     }
 
     for removed in ("list_local_dir", "read_local_file", "write_sandbox_file"):
@@ -359,3 +360,91 @@ async def test_run_agent_turn_truncates_oversized_tool_output_and_compacts_rss(
     )
     assert res.content == "OK"
     assert seen_tool_lengths and seen_tool_lengths[0] <= 12100
+
+
+@pytest.mark.asyncio
+async def test_swiss_transport_connections_and_stationboard_mocked() -> None:
+    from wintermute.tools.swiss_transport import query_swiss_transport
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/connections"):
+            return httpx.Response(
+                200,
+                json={
+                    "connections": [
+                        {
+                            "from": {
+                                "station": {"name": "Zürich HB"},
+                                "departure": "2026-12-06T08:04:00+0100",
+                                "platform": "31",
+                                "delay": 0,
+                            },
+                            "to": {
+                                "station": {"name": "Bern"},
+                                "arrival": "2026-12-06T09:00:00+0100",
+                            },
+                            "duration": "00d00:56:00",
+                            "transfers": 0,
+                            "products": ["IC 1"],
+                            "sections": [
+                                {
+                                    "journey": {
+                                        "category": "IC",
+                                        "number": "1",
+                                        "to": "Genève-Aéroport",
+                                    },
+                                    "departure": {
+                                        "station": {"name": "Zürich HB"},
+                                        "departure": "2026-12-06T08:04:00+0100",
+                                        "platform": "31",
+                                    },
+                                    "arrival": {
+                                        "station": {"name": "Bern"},
+                                        "arrival": "2026-12-06T09:00:00+0100",
+                                    },
+                                }
+                            ],
+                        }
+                    ]
+                },
+            )
+        if request.url.path.endswith("/stationboard"):
+            return httpx.Response(
+                200,
+                json={
+                    "station": {"name": "Zumikon"},
+                    "stationboard": [
+                        {
+                            "category": "S",
+                            "number": "18",
+                            "to": "Zürich Stadelhofen",
+                            "operator": "FB",
+                            "stop": {
+                                "departure": "2026-12-06T08:12:00+0100",
+                                "platform": "1",
+                                "delay": 2,
+                            },
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        conn_res = await query_swiss_transport(
+            from_station="Zürich HB", to_station="Bern", client=client
+        )
+        assert conn_res["ok"] is True
+        assert len(conn_res["connections"]) == 1
+        assert conn_res["connections"][0]["departure"] == "08:04"
+        assert conn_res["connections"][0]["arrival"] == "09:00"
+        assert conn_res["connections"][0]["platform"] == "31"
+
+        sb_res = await query_swiss_transport(station="Zumikon", client=client)
+        assert sb_res["ok"] is True
+        assert sb_res["station"] == "Zumikon"
+        assert sb_res["departures"][0]["line"] == "S18"
+        assert sb_res["departures"][0]["delay_minutes"] == 2
+
+        err_res = await query_swiss_transport(client=client)
+        assert err_res["ok"] is False

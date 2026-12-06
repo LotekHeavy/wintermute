@@ -22,7 +22,7 @@ const state = {
     temperature: null, // null => router default
     maxTokens: 4096,
     useRag: false,
-    webMode: "off",
+    webMode: "auto",
     enableTools: true,
   },
 };

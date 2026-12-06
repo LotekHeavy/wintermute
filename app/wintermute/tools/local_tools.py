@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from wintermute.tools.swiss_transport import query_swiss_transport
 from wintermute.tools.web_search import fetch_url_text, search_web
 
 if TYPE_CHECKING:
@@ -459,6 +460,46 @@ class ToolRegistry:
                     },
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "swiss_transport",
+                    "description": (
+                        "Query live Swiss public transport timetables (SBB, ZVV, Forchbahn, Tram, Bus, Schiff) "
+                        "via transport.opendata.ch. Use from_station + to_station for connections, or station for live departures."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "from_station": {
+                                "type": "string",
+                                "description": "Departure station/city for connections (e.g. 'Zumikon', 'Zürich HB')",
+                            },
+                            "to_station": {
+                                "type": "string",
+                                "description": "Destination station/city for connections (e.g. 'Bern', 'Basel SBB')",
+                            },
+                            "station": {
+                                "type": "string",
+                                "description": "Single station name for live departure board (omit from_station/to_station)",
+                            },
+                            "via": {"type": "string", "description": "Optional via station"},
+                            "date": {"type": "string", "description": "Optional date YYYY-MM-DD"},
+                            "time": {"type": "string", "description": "Optional time HH:MM"},
+                            "is_arrival_time": {
+                                "type": "boolean",
+                                "default": False,
+                                "description": "Set true if 'time' is desired arrival time",
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "description": "Max results (default 4 for connections, 8 for stationboard)",
+                            },
+                        },
+                        "required": [],
+                    },
+                },
+            },
         ]
 
         return tools
@@ -546,6 +587,19 @@ class ToolRegistry:
             if name == "get_weather":
                 loc = str(arguments.get("location") or "Zumikon, Switzerland")
                 return json.dumps(await fetch_weather(loc))
+
+            if name == "swiss_transport":
+                res = await query_swiss_transport(
+                    from_station=arguments.get("from_station"),
+                    to_station=arguments.get("to_station"),
+                    station=arguments.get("station"),
+                    via=arguments.get("via"),
+                    date=arguments.get("date"),
+                    time=arguments.get("time"),
+                    is_arrival_time=bool(arguments.get("is_arrival_time", False)),
+                    limit=int(arguments["limit"]) if arguments.get("limit") else None,
+                )
+                return json.dumps(res, ensure_ascii=False)
 
             if name == "fetch_rss_feeds":
                 feed_name = arguments.get("feed_name")
