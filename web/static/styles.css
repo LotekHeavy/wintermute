@@ -10,6 +10,9 @@
   --accent: #4FD1C5;
   --accent-text: #09181A;
   --accent-soft: rgba(79, 209, 197, 0.14);
+  --scrollbar-thumb: rgba(79, 209, 197, 0.30);
+  --scrollbar-thumb-hover: rgba(79, 209, 197, 0.55);
+  --scrollbar-track: transparent;
   --warn: #F5B041;
   --danger: #F87171;
   --ok: #34D399;
@@ -34,6 +37,9 @@
   --accent: #0088A8;
   --accent-text: #FFFFFF;
   --accent-soft: rgba(0, 136, 168, 0.10);
+  --scrollbar-thumb: rgba(0, 136, 168, 0.28);
+  --scrollbar-thumb-hover: rgba(0, 136, 168, 0.52);
+  --scrollbar-track: transparent;
   --warn: #C78500;
   --danger: #DC2626;
   --ok: #059669;
@@ -54,6 +60,29 @@ html, body {
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
+}
+
+/* Material-style thin scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+  }
 }
 
 .muted { color: var(--text-muted); }
