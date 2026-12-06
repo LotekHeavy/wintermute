@@ -16,8 +16,10 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from wintermute.tools.swiss_geo import query_swiss_geo
 from wintermute.tools.swiss_transport import query_swiss_transport
 from wintermute.tools.web_search import fetch_url_text, search_web
+from wintermute.tools.wikipedia import query_wikipedia
 
 if TYPE_CHECKING:
     from wintermute.core import WintermuteCore
@@ -500,6 +502,58 @@ class ToolRegistry:
                     },
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "swiss_geo",
+                    "description": (
+                        "Search Swiss map locations, addresses, municipalities, mountains, and lakes via swisstopo "
+                        "(api3.geo.admin.ch). Returns coordinates (WGS84 & LV95), elevation (m ü. M.), and map.geo.admin.ch links."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {
+                                "type": "string",
+                                "description": "Swiss place, address, mountain, or lake name (e.g. 'Zumikon', 'Matterhorn')",
+                            },
+                            "easting": {
+                                "type": "number",
+                                "description": "Optional LV95 easting coordinate for direct elevation lookup",
+                            },
+                            "northing": {
+                                "type": "number",
+                                "description": "Optional LV95 northing coordinate for direct elevation lookup",
+                            },
+                            "limit": {"type": "integer", "default": 5},
+                            "include_height": {"type": "boolean", "default": True},
+                        },
+                        "required": [],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "wikipedia",
+                    "description": (
+                        "Search Wikipedia and retrieve a clean, structured article summary and URL via the official Wikimedia REST API."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string", "description": "Topic or article name to search"},
+                            "lang": {
+                                "type": "string",
+                                "default": "de",
+                                "description": "Wikipedia language edition ('de', 'en', 'fr', 'it')",
+                            },
+                            "limit": {"type": "integer", "default": 3},
+                        },
+                        "required": ["query"],
+                    },
+                },
+            },
         ]
 
         return tools
@@ -598,6 +652,24 @@ class ToolRegistry:
                     time=arguments.get("time"),
                     is_arrival_time=bool(arguments.get("is_arrival_time", False)),
                     limit=int(arguments["limit"]) if arguments.get("limit") else None,
+                )
+                return json.dumps(res, ensure_ascii=False)
+
+            if name == "swiss_geo":
+                res = await query_swiss_geo(
+                    query=arguments.get("query"),
+                    easting=float(arguments["easting"]) if arguments.get("easting") is not None else None,
+                    northing=float(arguments["northing"]) if arguments.get("northing") is not None else None,
+                    limit=int(arguments.get("limit", 5)),
+                    include_height=bool(arguments.get("include_height", True)),
+                )
+                return json.dumps(res, ensure_ascii=False)
+
+            if name == "wikipedia":
+                res = await query_wikipedia(
+                    query=str(arguments.get("query", "")),
+                    lang=str(arguments.get("lang") or "de"),
+                    limit=int(arguments.get("limit", 3)),
                 )
                 return json.dumps(res, ensure_ascii=False)
 

@@ -276,6 +276,8 @@ async def test_no_local_fs_or_shell_tools_exposed(tmp_path: Path) -> None:
         "get_weather",
         "fetch_rss_feeds",
         "swiss_transport",
+        "swiss_geo",
+        "wikipedia",
     }
 
     for removed in ("list_local_dir", "read_local_file", "write_sandbox_file"):
@@ -448,3 +450,84 @@ async def test_swiss_transport_connections_and_stationboard_mocked() -> None:
 
         err_res = await query_swiss_transport(client=client)
         assert err_res["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_swiss_geo_search_and_height_mocked() -> None:
+    from wintermute.tools.swiss_geo import query_swiss_geo
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/SearchServer"):
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "attrs": {
+                                "label": "<b>Zumikon</b> (ZH)",
+                                "detail": "zumikon zh",
+                                "origin": "gg25",
+                                "lat": 47.331,
+                                "lon": 8.622,
+                                "x": 1242950.0,
+                                "y": 2689400.0,
+                            }
+                        }
+                    ]
+                },
+            )
+        if request.url.path.endswith("/height"):
+            return httpx.Response(200, json={"height": "620.4"})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        res = await query_swiss_geo(query="Zumikon", client=client)
+        assert res["ok"] is True
+        assert res["results"][0]["label"] == "Zumikon (ZH)"
+        assert res["results"][0]["elevation_m"] == 620.4
+        assert "map.geo.admin.ch" in res["results"][0]["map_url"]
+
+        h_res = await query_swiss_geo(easting=2689400.0, northing=1242950.0, client=client)
+        assert h_res["ok"] is True
+        assert h_res["elevation_m"] == 620.4
+
+
+@pytest.mark.asyncio
+async def test_wikipedia_search_and_summary_mocked() -> None:
+    from wintermute.tools.wikipedia import query_wikipedia
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/w/api.php"):
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "search": [
+                            {"title": "Zumikon"},
+                            {"title": "Forchbahn"},
+                        ]
+                    }
+                },
+            )
+        if "/api/rest_v1/page/summary/" in request.url.path:
+            return httpx.Response(
+                200,
+                json={
+                    "title": "Zumikon",
+                    "description": "Gemeinde im Kanton Zürich, Schweiz",
+                    "extract": "Zumikon ist eine politische Gemeinde im Bezirk Meilen.",
+                    "content_urls": {
+                        "desktop": {"page": "https://de.wikipedia.org/wiki/Zumikon"}
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        res = await query_wikipedia(query="Zumikon", lang="de", client=client)
+        assert res["ok"] is True
+        assert res["found"] is True
+        assert res["title"] == "Zumikon"
+        assert "Bezirk Meilen" in res["extract"]
+        assert res["url"] == "https://de.wikipedia.org/wiki/Zumikon"
+        assert res["other_matches"] == ["Forchbahn"]
