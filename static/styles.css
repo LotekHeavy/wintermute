@@ -425,6 +425,14 @@ html, body {
   color: var(--text-muted);
 }
 
+.pill.model-pill {
+  color: var(--text);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .offline-banner {
   display: flex;
   align-items: center;
@@ -865,6 +873,11 @@ html, body {
 }
 
 .param-group select option { background: var(--surface); color: var(--text); }
+
+.model-select-group select {
+  max-width: 220px;
+  text-overflow: ellipsis;
+}
 
 .toggle-chip {
   display: inline-flex;
