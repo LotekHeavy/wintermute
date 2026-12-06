@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import warnings
 from dataclasses import dataclass
 from urllib.parse import urldefrag, urljoin, urlparse
 
 import httpx
-import trafilatura
 from bs4 import BeautifulSoup
+
+with warnings.catch_warnings():
+    warnings.filterwarnings("ignore", module=r"urllib3\.contrib\.socks")
+    import trafilatura
 
 from wintermute.config import WebConfig
 
