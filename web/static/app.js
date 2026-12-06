@@ -14,7 +14,6 @@ const state = {
   llmOnline: false,
   streaming: false,
   abortController: null,
-  deferredInstallPrompt: null,
   params: {
     mode: "auto",
     temperature: null, // null => router default
@@ -35,7 +34,6 @@ const el = {
   sessionList: document.getElementById("sessionList"),
   healthDot: document.getElementById("healthDot"),
   healthText: document.getElementById("healthText"),
-  installPwaBtn: document.getElementById("installPwaBtn"),
   themeBtn: document.getElementById("themeBtn"),
   logoutBtn: document.getElementById("logoutBtn"),
   chatTitle: document.getElementById("chatTitle"),
@@ -65,7 +63,7 @@ function setTheme(theme) {
   localStorage.setItem("wintermute_theme", theme);
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute("content", theme === "light" ? "#F4F7FA" : "#0B0D10");
+    metaTheme.setAttribute("content", theme === "light" ? "#F4F7FA" : "#111318");
   }
 }
 
@@ -98,25 +96,6 @@ el.backdrop.addEventListener("click", closeMobileSidebar);
 el.paramsToggleBtn.addEventListener("click", () => {
   const open = el.paramsBar.classList.toggle("open");
   el.paramsToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
-});
-
-window.addEventListener("beforeinstallprompt", (e) => {
-  e.preventDefault();
-  state.deferredInstallPrompt = e;
-  el.installPwaBtn.hidden = false;
-});
-
-el.installPwaBtn.addEventListener("click", async () => {
-  if (!state.deferredInstallPrompt) return;
-  state.deferredInstallPrompt.prompt();
-  await state.deferredInstallPrompt.userChoice.catch(() => {});
-  state.deferredInstallPrompt = null;
-  el.installPwaBtn.hidden = true;
-});
-
-window.addEventListener("appinstalled", () => {
-  state.deferredInstallPrompt = null;
-  el.installPwaBtn.hidden = true;
 });
 
 el.themeBtn.addEventListener("click", () => {

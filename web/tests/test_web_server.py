@@ -40,7 +40,7 @@ def test_pwa_manifest_service_worker_and_icons() -> None:
     manifest = manifest_resp.json()
     assert manifest["name"] == "Wintermute"
     assert manifest["display"] == "standalone"
-    assert manifest["background_color"] == "#0B0D10"
+    assert manifest["background_color"] == "#111318"
     assert len(manifest["icons"]) >= 3
 
     sw_resp = client.get("/sw.js")
@@ -139,7 +139,7 @@ def test_pwa_manifest_service_worker_and_icons() -> None:
     manifest = manifest_resp.json()
     assert manifest["name"] == "Wintermute"
     assert manifest["display"] == "standalone"
-    assert manifest["background_color"] == "#0B0D10"
+    assert manifest["background_color"] == "#111318"
     assert len(manifest["icons"]) >= 3
 
     sw_resp = client.get("/sw.js")
@@ -198,7 +198,7 @@ def test_pwa_manifest_service_worker_and_icons() -> None:
     manifest = manifest_resp.json()
     assert manifest["name"] == "Wintermute"
     assert manifest["display"] == "standalone"
-    assert manifest["background_color"] == "#0B0D10"
+    assert manifest["background_color"] == "#111318"
     assert len(manifest["icons"]) >= 3
 
     sw_resp = client.get("/sw.js")
@@ -277,7 +277,7 @@ def test_pwa_manifest_service_worker_and_icons() -> None:
     manifest = manifest_resp.json()
     assert manifest["name"] == "Wintermute"
     assert manifest["display"] == "standalone"
-    assert manifest["background_color"] == "#0B0D10"
+    assert manifest["background_color"] == "#111318"
     assert len(manifest["icons"]) >= 3
 
     sw_resp = client.get("/sw.js")
