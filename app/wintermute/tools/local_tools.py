@@ -19,6 +19,7 @@ import httpx
 from wintermute.tools.swiss_company import query_zefix
 from wintermute.tools.swiss_directory import query_search_ch
 from wintermute.tools.swiss_geo import query_swiss_geo
+from wintermute.tools.swiss_gov_news import query_swiss_gov_news
 from wintermute.tools.swiss_transport import query_swiss_transport
 from wintermute.tools.web_search import fetch_url_text, search_web
 from wintermute.tools.wikipedia import query_wikipedia
@@ -614,6 +615,41 @@ class ToolRegistry:
                     },
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "swiss_gov_news",
+                    "description": (
+                        "Search official press releases of the Swiss Federal Administration (Bundesrat / Bund, "
+                        "Medienmitteilungen der Bundesverwaltung via newsd.admin.ch)."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {
+                                "type": "string",
+                                "description": "Optional search keywords (omit for latest press releases)",
+                            },
+                            "days_back": {
+                                "type": "integer",
+                                "default": 30,
+                                "description": "Lookback window in days if start_date is omitted",
+                            },
+                            "start_date": {
+                                "type": "string",
+                                "description": "Optional start date YYYY-MM-DD",
+                            },
+                            "end_date": {
+                                "type": "string",
+                                "description": "Optional end date YYYY-MM-DD",
+                            },
+                            "lang": {"type": "string", "default": "de"},
+                            "limit": {"type": "integer", "default": 6},
+                        },
+                        "required": [],
+                    },
+                },
+            },
         ]
 
         return tools
@@ -754,6 +790,17 @@ class ToolRegistry:
                     limit=int(arguments.get("limit", 5)),
                     username=self._core.settings.zefix_api_username,
                     password=self._core.settings.zefix_api_password,
+                )
+                return json.dumps(res, ensure_ascii=False)
+
+            if name == "swiss_gov_news":
+                res = await query_swiss_gov_news(
+                    query=arguments.get("query"),
+                    days_back=int(arguments.get("days_back", 30)),
+                    start_date=arguments.get("start_date"),
+                    end_date=arguments.get("end_date"),
+                    lang=str(arguments.get("lang") or "de"),
+                    limit=int(arguments.get("limit", 6)),
                 )
                 return json.dumps(res, ensure_ascii=False)
 

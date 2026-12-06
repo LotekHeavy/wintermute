@@ -280,6 +280,7 @@ async def test_no_local_fs_or_shell_tools_exposed(tmp_path: Path) -> None:
         "wikipedia",
         "swiss_directory",
         "swiss_company",
+        "swiss_gov_news",
     }
 
     for removed in ("list_local_dir", "read_local_file", "write_sandbox_file"):
@@ -613,6 +614,52 @@ async def test_swiss_company_zefix_search_uid_and_unconfigured() -> None:
         assert res_uid["ok"] is True
         assert res_uid["companies"][0]["name"] == "Migros-Genossenschafts-Bund"
 
+
+@pytest.mark.asyncio
+async def test_swiss_gov_news_search_mocked() -> None:
+    from wintermute.tools.swiss_gov_news import query_swiss_gov_news
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params.get("newsCategoryIDs") == "medienmitteilung"
+        assert request.url.params.get("languages") == "de"
+        assert request.url.params.get("query") == "Armee"
+        return httpx.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        "id": "schweizer-armee_25111",
+                        "publishDate": "2026-12-04T15:54:22.053Z",
+                        "title": "OSZE-Ministerratskonferenz in Lugano: Armee hat Auftrag erfüllt",
+                        "description": "Die Armee hat ihre Leistungen zugunsten des Kantons Tessin erbracht.",
+                        "location": "Bern",
+                        "publishers": [{"name": "Gruppe Verteidigung"}],
+                        "content": {
+                            "metadata": {
+                                "slug": "osze-lugano-armee"
+                            }
+                        },
+                    }
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        res = await query_swiss_gov_news(
+            query="Armee",
+            start_date="2026-11-01",
+            end_date="2026-12-31",
+            lang="de",
+            limit=5,
+            client=client,
+        )
+        assert res["ok"] is True
+        assert len(res["items"]) == 1
+        item = res["items"][0]
+        assert item["date"] == "2026-12-04"
+        assert item["publishers"] == ["Gruppe Verteidigung"]
+        assert item["url"] == "https://www.news.admin.ch/de/newnsb/osze-lugano-armee"
+
     structured_xml = """<?xml version="1.0" encoding="utf-8" ?>
     <feed xmlns="http://www.w3.org/2005/Atom"
           xmlns:openSearch="http://a9.com/-/spec/opensearchrss/1.0/"
@@ -757,3 +804,49 @@ async def test_swiss_company_zefix_search_uid_and_unconfigured() -> None:
         )
         assert res_uid["ok"] is True
         assert res_uid["companies"][0]["name"] == "Migros-Genossenschafts-Bund"
+
+
+@pytest.mark.asyncio
+async def test_swiss_gov_news_search_mocked() -> None:
+    from wintermute.tools.swiss_gov_news import query_swiss_gov_news
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params.get("newsCategoryIDs") == "medienmitteilung"
+        assert request.url.params.get("languages") == "de"
+        assert request.url.params.get("query") == "Armee"
+        return httpx.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        "id": "schweizer-armee_25111",
+                        "publishDate": "2026-12-04T15:54:22.053Z",
+                        "title": "OSZE-Ministerratskonferenz in Lugano: Armee hat Auftrag erfüllt",
+                        "description": "Die Armee hat ihre Leistungen zugunsten des Kantons Tessin erbracht.",
+                        "location": "Bern",
+                        "publishers": [{"name": "Gruppe Verteidigung"}],
+                        "content": {
+                            "metadata": {
+                                "slug": "osze-lugano-armee"
+                            }
+                        },
+                    }
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        res = await query_swiss_gov_news(
+            query="Armee",
+            start_date="2026-11-01",
+            end_date="2026-12-31",
+            lang="de",
+            limit=5,
+            client=client,
+        )
+        assert res["ok"] is True
+        assert len(res["items"]) == 1
+        item = res["items"][0]
+        assert item["date"] == "2026-12-04"
+        assert item["publishers"] == ["Gruppe Verteidigung"]
+        assert item["url"] == "https://www.news.admin.ch/de/newnsb/osze-lugano-armee"
