@@ -1,4 +1,4 @@
-"""Tests for the Wintermute Web-BFF server."""
+"""Tests for the Wintermute Web-BFF server and multi-user SQLite store."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ _TEST_PASS = "WintermuteSecret123!"
 _TEST_HASH = hash_password(_TEST_PASS)
 
 
-def _configure_web_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def _configure_web_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("WINTERMUTE_API_URL", "http://home-wintermute.test:8082")
     monkeypatch.setenv("WINTERMUTE_API_TOKEN", "backend-secret-token")
     monkeypatch.setenv("WEB_AUTH_USERNAME", "marcel")
@@ -28,37 +28,9 @@ def _configure_web_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("WEB_SESSION_SECRET", "test-session-secret-key-0123456789")
     monkeypatch.setenv("WEB_COOKIE_SECURE", "false")
     monkeypatch.setenv("WEB_ALLOWED_ORIGINS", "https://wintermute.heavy.ch")
+    monkeypatch.setenv("WEB_USERS_DB_PATH", str(tmp_path / "users.sqlite"))
     clear_web_settings_cache()
-
-
-def test_pwa_manifest_service_worker_and_icons() -> None:
-    client = TestClient(server.app)
-
-    manifest_resp = client.get("/manifest.webmanifest")
-    assert manifest_resp.status_code == 200
-    assert "application/manifest+json" in manifest_resp.headers["content-type"]
-    manifest = manifest_resp.json()
-    assert manifest["name"] == "Wintermute"
-    assert manifest["display"] == "standalone"
-    assert manifest["background_color"] == "#111318"
-    assert len(manifest["icons"]) >= 3
-
-    sw_resp = client.get("/sw.js")
-    assert sw_resp.status_code == 200
-    assert sw_resp.headers.get("service-worker-allowed") == "/"
-    assert sw_resp.headers.get("cache-control") == "no-cache"
-    assert "wintermute-shell-" in sw_resp.text
-
-    for icon_path in (
-        "/static/icons/icon-192.png",
-        "/static/icons/icon-512.png",
-        "/static/icons/icon-maskable-512.png",
-        "/static/icons/apple-touch-icon.png",
-    ):
-        icon_resp = client.get(icon_path)
-        assert icon_resp.status_code == 200
-        assert icon_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
-
+    server._cached_user_store.cache_clear()
     server._rate_limiter._attempts.clear()
 
 
@@ -73,8 +45,10 @@ def _install_mock_transport(
     monkeypatch.setattr(server, "_default_http_client", _factory)
 
 
-def test_login_auth_logout_and_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    _configure_web_env(monkeypatch)
+def test_login_auth_logout_and_rate_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_web_env(monkeypatch, tmp_path)
     client = TestClient(server.app)
 
     unauth_root = client.get("/", follow_redirects=False)
@@ -95,7 +69,8 @@ def test_login_auth_logout_and_rate_limit(monkeypatch: pytest.MonkeyPatch) -> No
         json={"username": "marcel", "password": _TEST_PASS},
     )
     assert ok.status_code == 200
-    assert ok.json()["username"] == "marcel"
+    assert ok.json()["user"]["username"] == "marcel"
+    assert ok.json()["user"]["role"] == "admin"
 
     me = client.get("/auth/me")
     assert me.status_code == 200
@@ -130,46 +105,22 @@ def test_login_auth_logout_and_rate_limit(monkeypatch: pytest.MonkeyPatch) -> No
     clear_web_settings_cache()
 
 
-def test_pwa_manifest_service_worker_and_icons() -> None:
-    client = TestClient(server.app)
-
-    manifest_resp = client.get("/manifest.webmanifest")
-    assert manifest_resp.status_code == 200
-    assert "application/manifest+json" in manifest_resp.headers["content-type"]
-    manifest = manifest_resp.json()
-    assert manifest["name"] == "Wintermute"
-    assert manifest["display"] == "standalone"
-    assert manifest["background_color"] == "#111318"
-    assert len(manifest["icons"]) >= 3
-
-    sw_resp = client.get("/sw.js")
-    assert sw_resp.status_code == 200
-    assert sw_resp.headers.get("service-worker-allowed") == "/"
-    assert sw_resp.headers.get("cache-control") == "no-cache"
-    assert "wintermute-shell-" in sw_resp.text
-
-    for icon_path in (
-        "/static/icons/icon-192.png",
-        "/static/icons/icon-512.png",
-        "/static/icons/icon-maskable-512.png",
-        "/static/icons/apple-touch-icon.png",
-    ):
-        icon_resp = client.get(icon_path)
-        assert icon_resp.status_code == 200
-        assert icon_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
-
-
-
-def test_health_online_and_offline_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    _configure_web_env(monkeypatch)
+def test_health_online_and_offline_fallback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_web_env(monkeypatch, tmp_path)
     client = TestClient(server.app)
     assert (
-        client.post("/auth/login", json={"username": "marcel", "password": _TEST_PASS}).status_code
+        client.post(
+            "/auth/login", json={"username": "marcel", "password": _TEST_PASS}
+        ).status_code
         == 200
     )
 
     def _online_handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["authorization"] == "Bearer backend-secret-token"
+        assert request.headers["x-wintermute-user"] == "marcel"
+        assert request.headers["x-wintermute-role"] == "admin"
         return httpx.Response(200, json={"llm": {"ok": True}, "rag": {"documents": 3}})
 
     _install_mock_transport(monkeypatch, _online_handler)
@@ -189,41 +140,15 @@ def test_health_online_and_offline_fallback(monkeypatch: pytest.MonkeyPatch) -> 
     clear_web_settings_cache()
 
 
-def test_pwa_manifest_service_worker_and_icons() -> None:
-    client = TestClient(server.app)
-
-    manifest_resp = client.get("/manifest.webmanifest")
-    assert manifest_resp.status_code == 200
-    assert "application/manifest+json" in manifest_resp.headers["content-type"]
-    manifest = manifest_resp.json()
-    assert manifest["name"] == "Wintermute"
-    assert manifest["display"] == "standalone"
-    assert manifest["background_color"] == "#111318"
-    assert len(manifest["icons"]) >= 3
-
-    sw_resp = client.get("/sw.js")
-    assert sw_resp.status_code == 200
-    assert sw_resp.headers.get("service-worker-allowed") == "/"
-    assert sw_resp.headers.get("cache-control") == "no-cache"
-    assert "wintermute-shell-" in sw_resp.text
-
-    for icon_path in (
-        "/static/icons/icon-192.png",
-        "/static/icons/icon-512.png",
-        "/static/icons/icon-maskable-512.png",
-        "/static/icons/apple-touch-icon.png",
-    ):
-        icon_resp = client.get(icon_path)
-        assert icon_resp.status_code == 200
-        assert icon_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
-
-
-
-def test_sessions_proxy_and_sse_chat(monkeypatch: pytest.MonkeyPatch) -> None:
-    _configure_web_env(monkeypatch)
+def test_sessions_proxy_and_sse_chat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_web_env(monkeypatch, tmp_path)
     client = TestClient(server.app)
     assert (
-        client.post("/auth/login", json={"username": "marcel", "password": _TEST_PASS}).status_code
+        client.post(
+            "/auth/login", json={"username": "marcel", "password": _TEST_PASS}
+        ).status_code
         == 200
     )
 
@@ -268,6 +193,115 @@ def test_sessions_proxy_and_sse_chat(monkeypatch: pytest.MonkeyPatch) -> None:
     clear_web_settings_cache()
 
 
+def test_multi_user_roles_account_password_and_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_web_env(monkeypatch, tmp_path)
+    admin_client = TestClient(server.app)
+    assert (
+        admin_client.post(
+            "/auth/login", json={"username": "marcel", "password": _TEST_PASS}
+        ).status_code
+        == 200
+    )
+
+    # Admin updates own profile & changes own password
+    acc_upd = admin_client.patch(
+        "/api/account",
+        json={
+            "full_name": "Marcel H.",
+            "email": "marcel@heavy.ch",
+            "custom_prompt": "Sei direkt.",
+        },
+    )
+    assert acc_upd.status_code == 200
+    assert acc_upd.json()["email"] == "marcel@heavy.ch"
+
+    pwd_chg = admin_client.post(
+        "/api/account/password",
+        json={"current_password": _TEST_PASS, "new_password": "NewAdminPassword99!"},
+    )
+    assert pwd_chg.status_code == 200
+
+    # Admin creates a standard user 'alice'
+    created = admin_client.post(
+        "/api/admin/users",
+        json={
+            "username": "alice",
+            "password": "AlicePassword123!",
+            "email": "alice@heavy.ch",
+            "full_name": "Alice Muster",
+            "role": "user",
+            "custom_prompt": "Antworte sehr kurz.",
+        },
+    )
+    assert created.status_code == 200
+    alice_id = created.json()["id"]
+
+    # Alice logs in via email
+    alice_client = TestClient(server.app)
+    login_alice = alice_client.post(
+        "/auth/login",
+        json={"username": "alice@heavy.ch", "password": "AlicePassword123!"},
+    )
+    assert login_alice.status_code == 200
+    assert login_alice.json()["user"]["role"] == "user"
+
+    # Alice cannot access admin endpoints (403)
+    assert alice_client.get("/api/admin/users").status_code == 403
+    assert alice_client.delete(f"/api/admin/users/{alice_id}").status_code == 403
+
+    # Alice updates her own custom_prompt and sends a chat -> server injects it & forwards headers
+    assert (
+        alice_client.patch(
+            "/api/account",
+            json={
+                "full_name": "Alice M.",
+                "email": "alice@heavy.ch",
+                "custom_prompt": "Nutze Bulletpoints.",
+            },
+        ).status_code
+        == 200
+    )
+
+    captured_chat: list[tuple[dict[str, str], dict]] = []
+
+    def _chat_handler(request: httpx.Request) -> httpx.Response:
+        captured_chat.append(
+            (dict(request.headers), json.loads(request.content.decode("utf-8")))
+        )
+        return httpx.Response(200, json={"reply": "OK"})
+
+    _install_mock_transport(monkeypatch, _chat_handler)
+    chat_res = alice_client.post(
+        "/api/chat",
+        json={
+            "messages": [{"role": "user", "content": "Hi"}],
+            "user_prompt": "CLIENT_INJECTED_OVERRIDE_MUST_BE_IGNORED",
+            "stream": False,
+        },
+    )
+    assert chat_res.status_code == 200
+    hdrs, body = captured_chat[-1]
+    assert hdrs["x-wintermute-user"] == "alice"
+    assert hdrs["x-wintermute-role"] == "user"
+    assert body["user_prompt"] == "Nutze Bulletpoints."
+
+    # Admin disables Alice -> Alice's existing session is immediately rejected
+    disable_res = admin_client.patch(
+        f"/api/admin/users/{alice_id}",
+        json={"is_active": False},
+    )
+    assert disable_res.status_code == 200
+    assert alice_client.get("/auth/me").status_code == 401
+
+    # Admin deletes Alice
+    del_res = admin_client.delete(f"/api/admin/users/{alice_id}")
+    assert del_res.status_code == 200
+
+    clear_web_settings_cache()
+
+
 def test_pwa_manifest_service_worker_and_icons() -> None:
     client = TestClient(server.app)
 
@@ -295,4 +329,3 @@ def test_pwa_manifest_service_worker_and_icons() -> None:
         icon_resp = client.get(icon_path)
         assert icon_resp.status_code == 200
         assert icon_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
-

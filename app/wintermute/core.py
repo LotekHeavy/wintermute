@@ -132,6 +132,8 @@ class WintermuteCore:
         rag_top_k: int | None = None,
         on_status: Callable[[str], None] | None = None,
         extra_skills: list[str] | None = None,
+        user_prompt: str | None = None,
+        is_admin: bool = True,
     ) -> PreparedTurn:
         """Sanitize history, route fast/think, and optionally inject RAG/Web context."""
         sanitized = sanitize_messages(messages)
@@ -182,9 +184,15 @@ class WintermuteCore:
                 "Prefer fetch_rss_feeds for breaking/live items or search_local_rag(tag='rss') for synced feed history."
             )
         sys_parts: list[str] = []
-        base_prompt = self.settings.effective_system_prompt
+        base_prompt = (
+            self.settings.effective_system_prompt
+            if is_admin
+            else self.settings.yaml_config.llm.system_prompt.strip()
+        )
         if base_prompt:
             sys_parts.append(base_prompt)
+        if user_prompt and user_prompt.strip():
+            sys_parts.append(f"[User Instructions]\n{user_prompt.strip()}")
         sys_parts.append(runtime_line)
         skills_block = self.skills.render_skills_prompt(extra_names=extra_skills)
         if skills_block:
@@ -422,19 +430,21 @@ class WintermuteCore:
         messages: list[dict[str, Any]],
         session_id: str | None = None,
         title: str | None = None,
+        session_manager: SessionManager | None = None,
     ) -> ChatSession:
         """Save or update a chat session, auto-generating a title when omitted."""
+        target_sessions = session_manager or self.sessions
         resolved_title = title.strip() if title and title.strip() else None
         if resolved_title is None:
             if session_id:
                 try:
-                    existing = self.sessions.load_session(session_id)
+                    existing = target_sessions.load_session(session_id)
                     resolved_title = existing.title
                 except FileNotFoundError:
                     resolved_title = await self.generate_chat_title(messages)
             else:
                 resolved_title = await self.generate_chat_title(messages)
-        return self.sessions.save_session(
+        return target_sessions.save_session(
             messages=messages, session_id=session_id, title=resolved_title
         )
 
@@ -514,6 +524,8 @@ class WintermuteCore:
         on_content_delta: Callable[[str], None] | None = None,
         on_reasoning_delta: Callable[[str], None] | None = None,
         extra_skills: list[str] | None = None,
+        user_prompt: str | None = None,
+        is_admin: bool = True,
     ) -> AgentTurnResult:
         """Run a streaming, LLM-agnostic OpenAI tool-calling turn with plain-chat fallback."""
         prepared = await self.prepare_turn(
@@ -524,6 +536,8 @@ class WintermuteCore:
             web_mode=web_mode,
             on_status=on_status,
             extra_skills=extra_skills,
+            user_prompt=user_prompt,
+            is_admin=is_admin,
         )
         agent_cfg = self.settings.yaml_config.agent
         tools_enabled = (
@@ -576,6 +590,13 @@ class WintermuteCore:
 
         registry = ToolRegistry(self)
         openai_tools = registry.openai_tools()
+        if not is_admin:
+            admin_only_tools = {"get_system_metrics", "ingest_web_resources"}
+            openai_tools = [
+                t
+                for t in openai_tools
+                if str((t.get("function") or {}).get("name", "")) not in admin_only_tools
+            ]
         working_messages = list(prepared.messages)
         tool_events: list[ToolEvent] = []
         web_results = list(prepared.web_results)

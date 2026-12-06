@@ -13,6 +13,7 @@ from typing import Any
 from wintermute.config import resolve_safe_path
 
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_USERNAME_RE = re.compile(r"^[a-z0-9._-]{2,32}$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +53,14 @@ class SessionManager:
     def __init__(self, chats_dir: Path) -> None:
         self._chats_dir = chats_dir
         self._chats_dir.mkdir(parents=True, exist_ok=True)
+
+    def for_user(self, username: str) -> SessionManager:
+        """Return a SessionManager isolated to a validated user subdirectory."""
+        clean = username.strip().lower()
+        if not _USERNAME_RE.match(clean):
+            raise ValueError(f"Invalid username for session isolation: '{username}'")
+        user_dir = resolve_safe_path(self._chats_dir / "users", clean)
+        return SessionManager(user_dir)
 
     def _session_path(self, session_id: str) -> Path:
         if not _SESSION_ID_RE.match(session_id):

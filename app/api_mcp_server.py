@@ -21,6 +21,7 @@ from wintermute.client import LLMServerUnavailableError
 from wintermute.config import get_settings
 from wintermute.core import AgentTurnResult, ToolEvent, WintermuteCore
 from wintermute.router import ForceMode, WebMode
+from wintermute.sessions import SessionManager
 from wintermute.tools.local_tools import ToolRegistry
 
 _DEFAULT_TOKEN = "CHANGE_ME_GENERATE_A_LONG_RANDOM_SECRET"
@@ -207,6 +208,7 @@ class RemoteChatRequest(BaseModel):
     enable_tools: bool | None = None
     session_id: str | None = None
     save_session: bool = False
+    user_prompt: str | None = Field(default=None, max_length=4000)
     stream: bool = True
 
 
@@ -260,9 +262,33 @@ def _serialize_sources(result: AgentTurnResult) -> dict[str, list[dict[str, Any]
     return {"rag": rag_sources, "web": web_sources}
 
 
+def _resolve_user_context(
+    core: WintermuteCore,
+    x_wintermute_user: str | None,
+    x_wintermute_role: str | None,
+) -> tuple[SessionManager, bool]:
+    role = (x_wintermute_role or "admin").strip().lower()
+    is_admin = role == "admin"
+    user = (x_wintermute_user or "").strip()
+    if is_admin or not user:
+        return core.sessions, is_admin
+    try:
+        return core.sessions.for_user(user), False
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/chat", dependencies=[Depends(_verify_bearer)])
-async def api_chat(body: RemoteChatRequest, request: Request) -> Any:
+async def api_chat(
+    body: RemoteChatRequest,
+    request: Request,
+    x_wintermute_user: str | None = Header(default=None),
+    x_wintermute_role: str | None = Header(default=None),
+) -> Any:
     core = WintermuteCore()
+    sess_mgr, is_admin = _resolve_user_context(
+        core, x_wintermute_user, x_wintermute_role
+    )
     resolved_web_mode: WebMode = (
         body.web_mode if body.web_mode is not None else ("on" if body.use_web else "off")
     )
@@ -279,6 +305,8 @@ async def api_chat(body: RemoteChatRequest, request: Request) -> Any:
                 temperature=body.temperature,
                 max_tokens=body.max_tokens,
                 enable_tools=body.enable_tools,
+                user_prompt=body.user_prompt,
+                is_admin=is_admin,
             )
             effective_temp = (
                 body.temperature
@@ -310,7 +338,9 @@ async def api_chat(body: RemoteChatRequest, request: Request) -> Any:
                     {"role": "assistant", "content": result.content},
                 ]
                 saved = await core.save_chat_session(
-                    messages=updated_history, session_id=body.session_id
+                    messages=updated_history,
+                    session_id=body.session_id,
+                    session_manager=sess_mgr,
                 )
                 payload["session"] = {
                     "id": saved.id,
@@ -366,6 +396,8 @@ async def api_chat(body: RemoteChatRequest, request: Request) -> Any:
                     on_status=_on_status,
                     on_content_delta=_on_content_delta,
                     on_reasoning_delta=_on_reasoning_delta,
+                    user_prompt=body.user_prompt,
+                    is_admin=is_admin,
                 )
                 effective_temp = (
                     body.temperature
@@ -397,7 +429,9 @@ async def api_chat(body: RemoteChatRequest, request: Request) -> Any:
                         {"role": "assistant", "content": result.content},
                     ]
                     saved = await core.save_chat_session(
-                        messages=updated_history, session_id=body.session_id
+                        messages=updated_history,
+                        session_id=body.session_id,
+                        session_manager=sess_mgr,
                     )
                     await queue.put(
                         {
@@ -478,9 +512,13 @@ async def api_capabilities() -> dict[str, Any]:
 
 
 @app.get("/api/sessions", dependencies=[Depends(_verify_bearer)])
-async def api_list_sessions() -> dict[str, Any]:
+async def api_list_sessions(
+    x_wintermute_user: str | None = Header(default=None),
+    x_wintermute_role: str | None = Header(default=None),
+) -> dict[str, Any]:
     core = WintermuteCore()
-    summaries = core.sessions.list_sessions()
+    sess_mgr, _ = _resolve_user_context(core, x_wintermute_user, x_wintermute_role)
+    summaries = sess_mgr.list_sessions()
     return {
         "sessions": [
             {
@@ -496,10 +534,15 @@ async def api_list_sessions() -> dict[str, Any]:
 
 
 @app.get("/api/sessions/{session_id}", dependencies=[Depends(_verify_bearer)])
-async def api_get_session(session_id: str) -> dict[str, Any]:
+async def api_get_session(
+    session_id: str,
+    x_wintermute_user: str | None = Header(default=None),
+    x_wintermute_role: str | None = Header(default=None),
+) -> dict[str, Any]:
     core = WintermuteCore()
+    sess_mgr, _ = _resolve_user_context(core, x_wintermute_user, x_wintermute_role)
     try:
-        sess = core.sessions.load_session(session_id)
+        sess = sess_mgr.load_session(session_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except FileNotFoundError as exc:
@@ -514,13 +557,19 @@ async def api_get_session(session_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/sessions", dependencies=[Depends(_verify_bearer)])
-async def api_save_session(body: SaveSessionRequest) -> dict[str, Any]:
+async def api_save_session(
+    body: SaveSessionRequest,
+    x_wintermute_user: str | None = Header(default=None),
+    x_wintermute_role: str | None = Header(default=None),
+) -> dict[str, Any]:
     core = WintermuteCore()
+    sess_mgr, _ = _resolve_user_context(core, x_wintermute_user, x_wintermute_role)
     try:
         sess = await core.save_chat_session(
             messages=body.messages,
             session_id=body.session_id,
             title=body.title,
+            session_manager=sess_mgr,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -535,16 +584,20 @@ async def api_save_session(body: SaveSessionRequest) -> dict[str, Any]:
 
 @app.patch("/api/sessions/{session_id}", dependencies=[Depends(_verify_bearer)])
 async def api_rename_session(
-    session_id: str, body: RenameSessionRequest
+    session_id: str,
+    body: RenameSessionRequest,
+    x_wintermute_user: str | None = Header(default=None),
+    x_wintermute_role: str | None = Header(default=None),
 ) -> dict[str, Any]:
     core = WintermuteCore()
+    sess_mgr, _ = _resolve_user_context(core, x_wintermute_user, x_wintermute_role)
     try:
-        existing = core.sessions.load_session(session_id)
+        existing = sess_mgr.load_session(session_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    updated = core.sessions.save_session(
+    updated = sess_mgr.save_session(
         messages=existing.messages,
         session_id=existing.id,
         title=body.title.strip(),
@@ -559,10 +612,15 @@ async def api_rename_session(
 
 
 @app.delete("/api/sessions/{session_id}", dependencies=[Depends(_verify_bearer)])
-async def api_delete_session(session_id: str) -> dict[str, Any]:
+async def api_delete_session(
+    session_id: str,
+    x_wintermute_user: str | None = Header(default=None),
+    x_wintermute_role: str | None = Header(default=None),
+) -> dict[str, Any]:
     core = WintermuteCore()
+    sess_mgr, _ = _resolve_user_context(core, x_wintermute_user, x_wintermute_role)
     try:
-        deleted = core.sessions.delete_sessions([session_id])
+        deleted = sess_mgr.delete_sessions([session_id])
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not deleted:

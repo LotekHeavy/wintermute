@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-import secrets
 from collections.abc import AsyncIterator, Callable
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -21,24 +21,44 @@ from auth import (
     SessionSigner,
     extract_client_ip,
     verify_csrf_origin,
-    verify_password,
 )
 from config import WebSettings, get_web_settings
+from users_db import UserRecord, UserRole, UserStore
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _rate_limiter = LoginRateLimiter(max_attempts=8, window_seconds=300)
 
 app = FastAPI(
     title="Wintermute Web-Chat",
-    version="1.0.0",
+    version="1.1.0",
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
 )
 app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
-app.state.http_client_factory = None
 
 HttpClientFactory = Callable[[WebSettings, httpx.Timeout], httpx.AsyncClient]
+
+
+@lru_cache(maxsize=8)
+def _cached_user_store(
+    db_path: str, bootstrap_user: str, bootstrap_hash: str
+) -> UserStore:
+    store = UserStore(Path(db_path))
+    store.bootstrap_admin(
+        username=bootstrap_user,
+        password_hash=bootstrap_hash,
+        full_name="Administrator",
+    )
+    return store
+
+
+def _get_user_store(settings: WebSettings) -> UserStore:
+    return _cached_user_store(
+        settings.web_users_db_path,
+        settings.web_auth_username,
+        settings.web_auth_password_hash,
+    )
 
 
 def _default_http_client(
@@ -65,13 +85,22 @@ def _get_signer(settings: WebSettings) -> SessionSigner:
     )
 
 
-def _current_user(request: Request) -> str | None:
+def _current_user(request: Request) -> UserRecord | None:
     settings = get_web_settings()
     token = request.cookies.get(SESSION_COOKIE_NAME)
-    return _get_signer(settings).verify_token(token)
+    claims = _get_signer(settings).verify_token(token)
+    if not claims:
+        return None
+    uid = claims.get("uid")
+    if not isinstance(uid, int):
+        return None
+    user = _get_user_store(settings).get_by_id(uid)
+    if user is None or not user.is_active:
+        return None
+    return user
 
 
-def _require_auth(request: Request) -> str:
+def _require_auth(request: Request) -> UserRecord:
     settings = get_web_settings()
     verify_csrf_origin(request, settings.allowed_origins_list)
     user = _current_user(request)
@@ -83,13 +112,58 @@ def _require_auth(request: Request) -> str:
     return user
 
 
-def _backend_headers(settings: WebSettings) -> dict[str, str]:
-    return {"Authorization": f"Bearer {settings.wintermute_api_token}"}
+def _require_admin(user: UserRecord = Depends(_require_auth)) -> UserRecord:
+    if user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin-Berechtigung erforderlich",
+        )
+    return user
+
+
+def _backend_headers(
+    settings: WebSettings, user: UserRecord | None = None
+) -> dict[str, str]:
+    headers = {"Authorization": f"Bearer {settings.wintermute_api_token}"}
+    if user is not None:
+        headers["X-Wintermute-User"] = user.username
+        headers["X-Wintermute-Role"] = user.role
+    return headers
 
 
 class LoginRequest(BaseModel):
-    username: str = Field(..., min_length=1, max_length=64)
+    username: str = Field(..., min_length=1, max_length=120)
     password: str = Field(..., min_length=1, max_length=256)
+
+
+class AccountUpdateRequest(BaseModel):
+    full_name: str = Field(default="", max_length=120)
+    email: str = Field(default="", max_length=160)
+    custom_prompt: str = Field(default="", max_length=4000)
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=256)
+    new_password: str = Field(..., min_length=8, max_length=256)
+
+
+class AdminCreateUserRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=32)
+    password: str = Field(..., min_length=8, max_length=256)
+    email: str = Field(default="", max_length=160)
+    full_name: str = Field(default="", max_length=120)
+    role: UserRole = "user"
+    custom_prompt: str = Field(default="", max_length=4000)
+    is_active: bool = True
+
+
+class AdminUpdateUserRequest(BaseModel):
+    email: str | None = Field(default=None, max_length=160)
+    full_name: str | None = Field(default=None, max_length=120)
+    role: UserRole | None = None
+    custom_prompt: str | None = Field(default=None, max_length=4000)
+    is_active: bool | None = None
+    new_password: str | None = Field(default=None, max_length=256)
 
 
 @app.get("/manifest.webmanifest")
@@ -132,15 +206,15 @@ async def auth_login(
             detail="Zu viele fehlgeschlagene Anmeldeversuche. Bitte 5 Minuten warten.",
         )
 
-    if not settings.web_auth_password_hash:
+    store = _get_user_store(settings)
+    if not store.list_users():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="WEB_AUTH_PASSWORD_HASH is not configured",
+            detail="Keine Benutzer konfiguriert (WEB_AUTH_PASSWORD_HASH prüfen).",
         )
 
-    user_ok = secrets.compare_digest(body.username.strip(), settings.web_auth_username)
-    pass_ok = verify_password(body.password, settings.web_auth_password_hash)
-    if not (user_ok and pass_ok):
+    user = store.authenticate(body.username, body.password)
+    if user is None:
         _rate_limiter.record_failure(client_ip)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -148,7 +222,7 @@ async def auth_login(
         )
 
     _rate_limiter.reset(client_ip)
-    token = _get_signer(settings).create_token(settings.web_auth_username)
+    token = _get_signer(settings).create_token(user.id, user.username, user.role)
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=token,
@@ -158,7 +232,7 @@ async def auth_login(
         samesite="lax",
         path="/",
     )
-    return {"ok": True, "username": settings.web_auth_username}
+    return {"ok": True, "user": user.to_dict()}
 
 
 @app.post("/auth/logout")
@@ -170,8 +244,113 @@ async def auth_logout(request: Request, response: Response) -> dict[str, bool]:
 
 
 @app.get("/auth/me")
-async def auth_me(user: str = Depends(_require_auth)) -> dict[str, str]:
-    return {"username": user}
+async def auth_me(user: UserRecord = Depends(_require_auth)) -> dict[str, Any]:
+    return user.to_dict()
+
+
+@app.get("/api/account")
+async def api_get_account(user: UserRecord = Depends(_require_auth)) -> dict[str, Any]:
+    return user.to_dict()
+
+
+@app.patch("/api/account")
+async def api_update_account(
+    body: AccountUpdateRequest, user: UserRecord = Depends(_require_auth)
+) -> dict[str, Any]:
+    store = _get_user_store(get_web_settings())
+    try:
+        updated = store.update_account(
+            user_id=user.id,
+            full_name=body.full_name,
+            email=body.email,
+            custom_prompt=body.custom_prompt,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return updated.to_dict()
+
+
+@app.post("/api/account/password")
+async def api_change_password(
+    body: PasswordChangeRequest, user: UserRecord = Depends(_require_auth)
+) -> dict[str, bool]:
+    store = _get_user_store(get_web_settings())
+    try:
+        store.change_password(user.id, body.current_password, body.new_password)
+    except PermissionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@app.get("/api/admin/users")
+async def api_admin_list_users(
+    _: UserRecord = Depends(_require_admin),
+) -> dict[str, Any]:
+    store = _get_user_store(get_web_settings())
+    return {"users": [u.to_dict() for u in store.list_users()]}
+
+
+@app.post("/api/admin/users")
+async def api_admin_create_user(
+    body: AdminCreateUserRequest,
+    _: UserRecord = Depends(_require_admin),
+) -> dict[str, Any]:
+    store = _get_user_store(get_web_settings())
+    try:
+        created = store.create_user(
+            username=body.username,
+            password=body.password,
+            email=body.email,
+            full_name=body.full_name,
+            role=body.role,
+            custom_prompt=body.custom_prompt,
+            is_active=body.is_active,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return created.to_dict()
+
+
+@app.patch("/api/admin/users/{user_id}")
+async def api_admin_update_user(
+    user_id: int,
+    body: AdminUpdateUserRequest,
+    admin: UserRecord = Depends(_require_admin),
+) -> dict[str, Any]:
+    store = _get_user_store(get_web_settings())
+    try:
+        updated = store.admin_update_user(
+            user_id=user_id,
+            acting_user_id=admin.id,
+            email=body.email,
+            full_name=body.full_name,
+            role=body.role,
+            custom_prompt=body.custom_prompt,
+            is_active=body.is_active,
+            new_password=body.new_password,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return updated.to_dict()
+
+
+@app.delete("/api/admin/users/{user_id}")
+async def api_admin_delete_user(
+    user_id: int,
+    admin: UserRecord = Depends(_require_admin),
+) -> dict[str, Any]:
+    store = _get_user_store(get_web_settings())
+    try:
+        store.delete_user(user_id=user_id, acting_user_id=admin.id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"deleted": user_id}
 
 
 @app.get("/")
@@ -185,6 +364,7 @@ async def _proxy_json(
     request: Request,
     method: str,
     path: str,
+    user: UserRecord,
     json_body: Any = None,
     timeout_seconds: float = 15.0,
 ) -> JSONResponse:
@@ -196,7 +376,7 @@ async def _proxy_json(
             resp = await client.request(
                 method,
                 url,
-                headers=_backend_headers(settings),
+                headers=_backend_headers(settings, user),
                 json=json_body,
             )
     except httpx.HTTPError as exc:
@@ -214,14 +394,14 @@ async def _proxy_json(
 
 @app.get("/api/health")
 async def api_health(
-    request: Request, _: str = Depends(_require_auth)
+    request: Request, user: UserRecord = Depends(_require_auth)
 ) -> dict[str, Any]:
     settings = get_web_settings()
     url = f"{settings.api_base_url}/health"
     timeout = httpx.Timeout(5.0, connect=3.0)
     try:
         async with _get_http_client(request, settings, timeout) as client:
-            resp = await client.get(url, headers=_backend_headers(settings))
+            resp = await client.get(url, headers=_backend_headers(settings, user))
             if resp.status_code >= 400:
                 return {"online": False, "detail": f"HTTP {resp.status_code}"}
             data = resp.json()
@@ -232,59 +412,66 @@ async def api_health(
 
 @app.get("/api/capabilities")
 async def api_capabilities(
-    request: Request, _: str = Depends(_require_auth)
+    request: Request, user: UserRecord = Depends(_require_auth)
 ) -> JSONResponse:
-    return await _proxy_json(request, "GET", "/api/capabilities")
+    return await _proxy_json(request, "GET", "/api/capabilities", user)
 
 
 @app.get("/api/sessions")
 async def api_list_sessions(
-    request: Request, _: str = Depends(_require_auth)
+    request: Request, user: UserRecord = Depends(_require_auth)
 ) -> JSONResponse:
-    return await _proxy_json(request, "GET", "/api/sessions")
+    return await _proxy_json(request, "GET", "/api/sessions", user)
 
 
 @app.post("/api/sessions")
 async def api_save_session(
-    request: Request, _: str = Depends(_require_auth)
+    request: Request, user: UserRecord = Depends(_require_auth)
 ) -> JSONResponse:
     body = await request.json()
-    return await _proxy_json(request, "POST", "/api/sessions", json_body=body, timeout_seconds=30.0)
+    return await _proxy_json(
+        request, "POST", "/api/sessions", user, json_body=body, timeout_seconds=30.0
+    )
 
 
 @app.get("/api/sessions/{session_id}")
 async def api_get_session(
-    session_id: str, request: Request, _: str = Depends(_require_auth)
+    session_id: str, request: Request, user: UserRecord = Depends(_require_auth)
 ) -> JSONResponse:
-    return await _proxy_json(request, "GET", f"/api/sessions/{session_id}")
+    return await _proxy_json(request, "GET", f"/api/sessions/{session_id}", user)
 
 
 @app.patch("/api/sessions/{session_id}")
 async def api_rename_session(
-    session_id: str, request: Request, _: str = Depends(_require_auth)
+    session_id: str, request: Request, user: UserRecord = Depends(_require_auth)
 ) -> JSONResponse:
     body = await request.json()
-    return await _proxy_json(request, "PATCH", f"/api/sessions/{session_id}", json_body=body)
+    return await _proxy_json(
+        request, "PATCH", f"/api/sessions/{session_id}", user, json_body=body
+    )
 
 
 @app.delete("/api/sessions/{session_id}")
 async def api_delete_session(
-    session_id: str, request: Request, _: str = Depends(_require_auth)
+    session_id: str, request: Request, user: UserRecord = Depends(_require_auth)
 ) -> JSONResponse:
-    return await _proxy_json(request, "DELETE", f"/api/sessions/{session_id}")
+    return await _proxy_json(request, "DELETE", f"/api/sessions/{session_id}", user)
 
 
 @app.post("/api/chat")
 async def api_chat(
-    request: Request, _: str = Depends(_require_auth)
+    request: Request, user: UserRecord = Depends(_require_auth)
 ) -> Response:
     settings = get_web_settings()
     body = await request.json()
+    if isinstance(body, dict):
+        # Always enforce the authenticated user's stored custom prompt server-side
+        body["user_prompt"] = user.custom_prompt or None
     stream_mode = bool(body.get("stream", True))
 
     if not stream_mode:
         return await _proxy_json(
-            request, "POST", "/api/chat", json_body=body, timeout_seconds=180.0
+            request, "POST", "/api/chat", user, json_body=body, timeout_seconds=180.0
         )
 
     url = f"{settings.api_base_url}/api/chat"
@@ -296,7 +483,7 @@ async def api_chat(
                 async with client.stream(
                     "POST",
                     url,
-                    headers=_backend_headers(settings),
+                    headers=_backend_headers(settings, user),
                     json=body,
                 ) as resp:
                     if resp.status_code >= 400:

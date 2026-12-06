@@ -25,6 +25,7 @@ app/system_prompt.local.txt
 *.sqlite-wal
 *.sqlite-shm
 /data/
+web/data/
 /docs/
 **/.cache/
 

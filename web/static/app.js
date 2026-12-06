@@ -5,6 +5,9 @@ if ("serviceWorker" in navigator) {
 }
 
 const state = {
+  user: null,
+  editingAdminUserId: null,
+  adminUsersCache: [],
   sessionId: null,
   title: "Neuer Chat",
   messages: [],
@@ -34,7 +37,39 @@ const el = {
   sessionList: document.getElementById("sessionList"),
   healthDot: document.getElementById("healthDot"),
   healthText: document.getElementById("healthText"),
+  userDisplayName: document.getElementById("userDisplayName"),
+  userRoleBadge: document.getElementById("userRoleBadge"),
+  accountBtn: document.getElementById("accountBtn"),
+  adminUsersBtn: document.getElementById("adminUsersBtn"),
   themeBtn: document.getElementById("themeBtn"),
+  accountModal: document.getElementById("accountModal"),
+  closeAccountModal: document.getElementById("closeAccountModal"),
+  accountForm: document.getElementById("accountForm"),
+  accFullName: document.getElementById("accFullName"),
+  accEmail: document.getElementById("accEmail"),
+  accCustomPrompt: document.getElementById("accCustomPrompt"),
+  accMsg: document.getElementById("accMsg"),
+  passwordForm: document.getElementById("passwordForm"),
+  pwdCurrent: document.getElementById("pwdCurrent"),
+  pwdNew: document.getElementById("pwdNew"),
+  pwdConfirm: document.getElementById("pwdConfirm"),
+  pwdMsg: document.getElementById("pwdMsg"),
+  adminModal: document.getElementById("adminModal"),
+  closeAdminModal: document.getElementById("closeAdminModal"),
+  adminUsersList: document.getElementById("adminUsersList"),
+  adminUserForm: document.getElementById("adminUserForm"),
+  adminFormTitle: document.getElementById("adminFormTitle"),
+  adminCancelEditBtn: document.getElementById("adminCancelEditBtn"),
+  admUsername: document.getElementById("admUsername"),
+  admFullName: document.getElementById("admFullName"),
+  admEmail: document.getElementById("admEmail"),
+  admRole: document.getElementById("admRole"),
+  admPassword: document.getElementById("admPassword"),
+  admPwdLabel: document.getElementById("admPwdLabel"),
+  admActive: document.getElementById("admActive"),
+  admCustomPrompt: document.getElementById("admCustomPrompt"),
+  admMsg: document.getElementById("admMsg"),
+  admSubmitBtn: document.getElementById("admSubmitBtn"),
   logoutBtn: document.getElementById("logoutBtn"),
   chatTitle: document.getElementById("chatTitle"),
   headerPills: document.getElementById("headerPills"),
@@ -636,9 +671,243 @@ async function sendMessage() {
   }
 }
 
+function showModalMsg(targetEl, text, isError = false) {
+  targetEl.textContent = text;
+  targetEl.classList.toggle("error", isError);
+  targetEl.hidden = false;
+}
+
+function renderCurrentUser() {
+  const u = state.user;
+  if (!u) return;
+  el.userDisplayName.textContent = u.full_name || u.username;
+  el.userRoleBadge.textContent = u.role.toUpperCase();
+  el.userRoleBadge.classList.toggle("admin", u.role === "admin");
+  el.adminUsersBtn.hidden = u.role !== "admin";
+}
+
+async function loadCurrentUser() {
+  try {
+    state.user = await apiJson("/auth/me");
+    renderCurrentUser();
+  } catch (_err) {
+    // Redirect handled by apiJson
+  }
+}
+
+el.accountBtn.addEventListener("click", () => {
+  if (!state.user) return;
+  el.accFullName.value = state.user.full_name || "";
+  el.accEmail.value = state.user.email || "";
+  el.accCustomPrompt.value = state.user.custom_prompt || "";
+  el.accMsg.hidden = true;
+  el.pwdMsg.hidden = true;
+  el.passwordForm.reset();
+  el.accountModal.showModal();
+  closeMobileSidebar();
+});
+
+el.closeAccountModal.addEventListener("click", () => el.accountModal.close());
+el.accountModal.addEventListener("click", (e) => {
+  if (e.target === el.accountModal) el.accountModal.close();
+});
+
+el.accountForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  el.accMsg.hidden = true;
+  try {
+    const updated = await apiJson("/api/account", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: el.accFullName.value.trim(),
+        email: el.accEmail.value.trim(),
+        custom_prompt: el.accCustomPrompt.value.trim(),
+      }),
+    });
+    state.user = updated;
+    renderCurrentUser();
+    showModalMsg(el.accMsg, "Profil & persönlicher Prompt gespeichert.");
+  } catch (err) {
+    showModalMsg(el.accMsg, err.message, true);
+  }
+});
+
+el.passwordForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  el.pwdMsg.hidden = true;
+  if (el.pwdNew.value !== el.pwdConfirm.value) {
+    showModalMsg(el.pwdMsg, "Die neuen Passwörter stimmen nicht überein.", true);
+    return;
+  }
+  try {
+    await apiJson("/api/account/password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        current_password: el.pwdCurrent.value,
+        new_password: el.pwdNew.value,
+      }),
+    });
+    el.passwordForm.reset();
+    showModalMsg(el.pwdMsg, "Passwort erfolgreich geändert.");
+  } catch (err) {
+    showModalMsg(el.pwdMsg, err.message, true);
+  }
+});
+
+function resetAdminForm() {
+  state.editingAdminUserId = null;
+  el.adminFormTitle.textContent = "+ Neuen Benutzer anlegen";
+  el.adminCancelEditBtn.hidden = true;
+  el.admUsername.disabled = false;
+  el.admUsername.value = "";
+  el.admFullName.value = "";
+  el.admEmail.value = "";
+  el.admRole.value = "user";
+  el.admPassword.value = "";
+  el.admPassword.required = true;
+  el.admPwdLabel.textContent = "Passwort * (mind. 8 Zeichen)";
+  el.admActive.checked = true;
+  el.admCustomPrompt.value = "";
+  el.admSubmitBtn.textContent = "Benutzer anlegen";
+  el.admMsg.hidden = true;
+}
+
+function renderAdminUsersList() {
+  const list = state.adminUsersCache;
+  if (!list.length) {
+    el.adminUsersList.innerHTML = `<div class="muted">Keine Benutzer gefunden.</div>`;
+    return;
+  }
+  el.adminUsersList.innerHTML = list
+    .map((u) => {
+      const statusTxt = u.is_active ? "aktiv" : "gesperrt";
+      const isSelf = state.user && state.user.id === u.id;
+      return `
+        <div class="admin-user-row">
+          <div class="admin-user-info">
+            <div class="admin-user-title">
+              <span>${escapeHtml(u.full_name || u.username)}</span>
+              <span class="role-badge ${u.role === "admin" ? "admin" : ""}">${escapeHtml(u.role.toUpperCase())}</span>
+              ${!u.is_active ? `<span class="role-badge">GESPERRT</span>` : ""}
+            </div>
+            <div class="admin-user-meta">${escapeHtml(u.username)}${u.email ? ` · ${escapeHtml(u.email)}` : ""} · ${statusTxt}</div>
+          </div>
+          <div class="admin-user-actions">
+            <button type="button" class="icon-btn adm-edit-btn" data-id="${u.id}" title="Bearbeiten">✎</button>
+            ${isSelf ? "" : `<button type="button" class="icon-btn danger adm-del-btn" data-id="${u.id}" title="Löschen">🗑</button>`}
+          </div>
+        </div>`;
+    })
+    .join("");
+}
+
+async function refreshAdminUsers() {
+  const data = await apiJson("/api/admin/users");
+  state.adminUsersCache = data.users || [];
+  renderAdminUsersList();
+}
+
+el.adminUsersBtn.addEventListener("click", async () => {
+  resetAdminForm();
+  await refreshAdminUsers();
+  el.adminModal.showModal();
+  closeMobileSidebar();
+});
+
+el.closeAdminModal.addEventListener("click", () => el.adminModal.close());
+el.adminModal.addEventListener("click", (e) => {
+  if (e.target === el.adminModal) el.adminModal.close();
+});
+el.adminCancelEditBtn.addEventListener("click", resetAdminForm);
+
+el.adminUsersList.addEventListener("click", async (e) => {
+  const editBtn = e.target.closest(".adm-edit-btn");
+  if (editBtn) {
+    const uid = Number(editBtn.dataset.id);
+    const u = state.adminUsersCache.find((x) => x.id === uid);
+    if (!u) return;
+    state.editingAdminUserId = uid;
+    el.adminFormTitle.textContent = `Benutzer bearbeiten: ${u.username}`;
+    el.adminCancelEditBtn.hidden = false;
+    el.admUsername.value = u.username;
+    el.admUsername.disabled = true;
+    el.admFullName.value = u.full_name || "";
+    el.admEmail.value = u.email || "";
+    el.admRole.value = u.role;
+    el.admPassword.value = "";
+    el.admPassword.required = false;
+    el.admPwdLabel.textContent = "Neues Passwort (leer = unverändert)";
+    el.admActive.checked = Boolean(u.is_active);
+    el.admCustomPrompt.value = u.custom_prompt || "";
+    el.admSubmitBtn.textContent = "Änderungen speichern";
+    el.admMsg.hidden = true;
+    return;
+  }
+  const delBtn = e.target.closest(".adm-del-btn");
+  if (delBtn) {
+    const uid = Number(delBtn.dataset.id);
+    if (!confirm("Diesen Benutzer wirklich löschen?")) return;
+    try {
+      await apiJson(`/api/admin/users/${uid}`, { method: "DELETE" });
+      if (state.editingAdminUserId === uid) resetAdminForm();
+      await refreshAdminUsers();
+    } catch (err) {
+      showModalMsg(el.admMsg, err.message, true);
+    }
+  }
+});
+
+el.adminUserForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  el.admMsg.hidden = true;
+  try {
+    if (state.editingAdminUserId === null) {
+      await apiJson("/api/admin/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: el.admUsername.value.trim(),
+          full_name: el.admFullName.value.trim(),
+          email: el.admEmail.value.trim(),
+          role: el.admRole.value,
+          password: el.admPassword.value,
+          is_active: el.admActive.checked,
+          custom_prompt: el.admCustomPrompt.value.trim(),
+        }),
+      });
+      resetAdminForm();
+      showModalMsg(el.admMsg, "Benutzer erfolgreich angelegt.");
+    } else {
+      const payload = {
+        full_name: el.admFullName.value.trim(),
+        email: el.admEmail.value.trim(),
+        role: el.admRole.value,
+        is_active: el.admActive.checked,
+        custom_prompt: el.admCustomPrompt.value.trim(),
+      };
+      if (el.admPassword.value) {
+        payload.new_password = el.admPassword.value;
+      }
+      await apiJson(`/api/admin/users/${state.editingAdminUserId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      resetAdminForm();
+      showModalMsg(el.admMsg, "Benutzer aktualisiert.");
+    }
+    await refreshAdminUsers();
+  } catch (err) {
+    showModalMsg(el.admMsg, err.message, true);
+  }
+});
+
 el.promptInput.placeholder = _DEFAULT_PLACEHOLDER;
 updateHeaderPills();
 renderMessages();
+loadCurrentUser();
 loadCapabilities();
 refreshHealth();
 refreshSessions();

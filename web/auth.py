@@ -37,18 +37,24 @@ class SessionSigner:
         self._serializer = URLSafeTimedSerializer(secret, salt="wintermute-web-auth")
         self._max_age = max_age_seconds
 
-    def create_token(self, username: str) -> str:
-        return self._serializer.dumps({"u": username, "n": secrets.token_hex(8)})
+    def create_token(self, user_id: int, username: str, role: str) -> str:
+        return self._serializer.dumps(
+            {"uid": user_id, "u": username, "r": role, "n": secrets.token_hex(8)}
+        )
 
-    def verify_token(self, token: str | None) -> str | None:
+    def verify_token(self, token: str | None) -> dict[str, object] | None:
         if not token:
             return None
         try:
             data = self._serializer.loads(token, max_age=self._max_age)
         except (BadSignature, SignatureExpired):
             return None
-        if isinstance(data, dict) and isinstance(data.get("u"), str):
-            return data["u"]
+        if (
+            isinstance(data, dict)
+            and isinstance(data.get("uid"), int)
+            and isinstance(data.get("u"), str)
+        ):
+            return data
         return None
 
 

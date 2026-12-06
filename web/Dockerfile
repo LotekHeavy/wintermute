@@ -5,13 +5,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN adduser --disabled-password --gecos "" --uid 1000 appuser
+RUN adduser --disabled-password --gecos "" --uid 1000 appuser && \
+    mkdir -p /app/data && chown -R appuser:appuser /app/data
 
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r /app/requirements.txt
 
-COPY auth.py config.py hash_password.py server.py /app/
+COPY auth.py config.py hash_password.py server.py users_db.py /app/
 COPY static /app/static
 
 USER appuser

@@ -27,6 +27,7 @@ class WebSettings(BaseSettings):
     web_session_max_age_seconds: int = 604800
     web_cookie_secure: bool = True
     web_allowed_origins: str = "https://wintermute.heavy.ch"
+    web_users_db_path: str = str(Path(__file__).resolve().parent / "data" / "users.sqlite")
 
     web_host: str = "0.0.0.0"
     web_port: int = 8091

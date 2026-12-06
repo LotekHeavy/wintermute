@@ -211,6 +211,8 @@ def test_api_chat_non_streaming_and_sse(
         on_content_delta: Any = None,
         on_reasoning_delta: Any = None,
         extra_skills: list[str] | None = None,
+        user_prompt: str | None = None,
+        is_admin: bool = True,
     ) -> AgentTurnResult:
         captured_kwargs.append(
             {
@@ -273,8 +275,10 @@ def test_api_chat_non_streaming_and_sse(
         messages: list[dict[str, Any]],
         session_id: str | None = None,
         title: str | None = None,
+        session_manager: Any = None,
     ):
-        return self.sessions.save_session(
+        target = session_manager or self.sessions
+        return target.save_session(
             messages=messages, session_id=session_id, title=title or "Calc Chat"
         )
 
@@ -345,5 +349,77 @@ def test_api_chat_non_streaming_and_sse(
         assert "meta" in event_types
         assert "stats" in event_types
         assert "session" in event_types
+
+    clear_settings_cache()
+
+
+def test_api_multi_user_isolation_and_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api_client: TestClient
+) -> None:
+    _configure_test_env(tmp_path, monkeypatch)
+    (tmp_path / "app").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "app" / "system_prompt.local.txt").write_text(
+        "SECRET_LOCAL_ADMIN_PROMPT", encoding="utf-8"
+    )
+
+    alice_headers = {
+        **_AUTH_HEADERS,
+        "X-Wintermute-User": "alice",
+        "X-Wintermute-Role": "user",
+    }
+    admin_headers = {
+        **_AUTH_HEADERS,
+        "X-Wintermute-User": "marcel",
+        "X-Wintermute-Role": "admin",
+    }
+
+    r_alice = api_client.post(
+        "/api/sessions",
+        headers=alice_headers,
+        json={"title": "Alice Chat", "messages": [{"role": "user", "content": "Hi"}]},
+    )
+    assert r_alice.status_code == 200
+    alice_sid = r_alice.json()["id"]
+
+    r_admin = api_client.post(
+        "/api/sessions",
+        headers=admin_headers,
+        json={"title": "Admin Chat", "messages": [{"role": "user", "content": "Hi"}]},
+    )
+    assert r_admin.status_code == 200
+    admin_sid = r_admin.json()["id"]
+
+    alice_list = [
+        s["id"]
+        for s in api_client.get("/api/sessions", headers=alice_headers).json()["sessions"]
+    ]
+    admin_list = [
+        s["id"]
+        for s in api_client.get("/api/sessions", headers=admin_headers).json()["sessions"]
+    ]
+    assert alice_sid in alice_list and admin_sid not in alice_list
+    assert admin_sid in admin_list and alice_sid not in admin_list
+
+    core = WintermuteCore()
+    import asyncio
+
+    prepared_user = asyncio.run(
+        core.prepare_turn(
+            messages=[{"role": "user", "content": "Hallo"}],
+            user_prompt="Antworte immer im Piraten-Stil.",
+            is_admin=False,
+        )
+    )
+    sys_content = prepared_user.messages[0]["content"]
+    assert "SECRET_LOCAL_ADMIN_PROMPT" not in sys_content
+    assert "[User Instructions]\nAntworte immer im Piraten-Stil." in sys_content
+
+    prepared_admin = asyncio.run(
+        core.prepare_turn(
+            messages=[{"role": "user", "content": "Hallo"}],
+            is_admin=True,
+        )
+    )
+    assert "SECRET_LOCAL_ADMIN_PROMPT" in prepared_admin.messages[0]["content"]
 
     clear_settings_cache()
