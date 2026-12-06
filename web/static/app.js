@@ -24,6 +24,7 @@ const state = {
     useRag: false,
     webMode: "auto",
     enableTools: true,
+    verbose: localStorage.getItem("wintermute_verbose") === "1",
   },
 };
 
@@ -80,9 +81,9 @@ const el = {
   retryHealthBtn: document.getElementById("retryHealthBtn"),
   messagesWrap: document.getElementById("messagesWrap"),
   messagesInner: document.getElementById("messagesInner"),
-  paramsToggleBtn: document.getElementById("paramsToggleBtn"),
-  paramsSummary: document.getElementById("paramsSummary"),
-  paramsBar: document.getElementById("paramsBar"),
+  advancedParamsBtn: document.getElementById("advancedParamsBtn"),
+  advancedParamsMenu: document.getElementById("advancedParamsMenu"),
+  advancedActiveDot: document.getElementById("advancedActiveDot"),
   modeSelect: document.getElementById("modeSelect"),
   tempSlider: document.getElementById("tempSlider"),
   tempVal: document.getElementById("tempVal"),
@@ -91,6 +92,7 @@ const el = {
   ragToggle: document.getElementById("ragToggle"),
   webModeSelect: document.getElementById("webModeSelect"),
   toolsToggle: document.getElementById("toolsToggle"),
+  verboseToggle: document.getElementById("verboseToggle"),
   promptInput: document.getElementById("promptInput"),
   sendBtn: document.getElementById("sendBtn"),
 };
@@ -130,9 +132,16 @@ el.sidebarToggleBtn.addEventListener("click", () => {
 });
 el.backdrop.addEventListener("click", closeMobileSidebar);
 
-el.paramsToggleBtn.addEventListener("click", () => {
-  const open = el.paramsBar.classList.toggle("open");
-  el.paramsToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+function closeAdvancedMenu() {
+  el.advancedParamsMenu.hidden = true;
+  el.advancedParamsBtn.setAttribute("aria-expanded", "false");
+}
+
+el.advancedParamsBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const nextHidden = !el.advancedParamsMenu.hidden;
+  el.advancedParamsMenu.hidden = nextHidden;
+  el.advancedParamsBtn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
 });
 
 function closeSettingsMenu() {
@@ -151,11 +160,15 @@ document.addEventListener("click", (e) => {
   if (!el.settingsMenu.hidden && !el.settingsMenu.contains(e.target) && e.target !== el.settingsMenuBtn) {
     closeSettingsMenu();
   }
+  if (!el.advancedParamsMenu.hidden && !el.advancedParamsMenu.contains(e.target) && !el.advancedParamsBtn.contains(e.target)) {
+    closeAdvancedMenu();
+  }
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !el.settingsMenu.hidden) {
-    closeSettingsMenu();
+  if (e.key === "Escape") {
+    if (!el.settingsMenu.hidden) closeSettingsMenu();
+    if (!el.advancedParamsMenu.hidden) closeAdvancedMenu();
   }
 });
 
@@ -193,15 +206,18 @@ function updateHeaderPills() {
   if (p.useRag) pills.push("RAG");
   if (p.webMode !== "off") pills.push(`Web:${p.webMode}`);
   if (p.enableTools) pills.push("Tools");
+  if (p.verbose) pills.push("Verbose");
   el.headerPills.innerHTML = pills
     .map((txt) => `<span class="pill">${escapeHtml(txt)}</span>`)
     .join("");
 
-  const summaryParts = [p.mode];
-  if (p.useRag) summaryParts.push("RAG");
-  if (p.webMode !== "off") summaryParts.push(`Web:${p.webMode}`);
-  if (!p.enableTools) summaryParts.push("NoTools");
-  el.paramsSummary.textContent = summaryParts.join(" · ");
+  const hasCustom =
+    p.temperature !== null ||
+    p.useRag ||
+    !p.enableTools ||
+    p.maxTokens !== (state.capabilities?.defaults?.max_tokens || 4096) ||
+    p.verbose;
+  el.advancedActiveDot.hidden = !hasCustom;
 }
 
 function renderSessions() {
@@ -252,17 +268,25 @@ function renderMessages() {
       if (msg.role === "user") {
         return `<div class="msg-row user"><div class="msg-bubble">${escapeHtml(msg.content)}</div></div>`;
       }
-      const thinkingHtml = msg.reasoning
-        ? `<details class="thinking-box"><summary>Gedankengang anzeigen</summary><div class="thinking-content">${escapeHtml(msg.reasoning)}</div></details>`
-        : "";
+      const verbose = state.params.verbose;
+      const thinkingHtml =
+        verbose && msg.reasoning
+          ? `<details class="thinking-box" open><summary>Gedankengang (Verbose)</summary><div class="thinking-content">${escapeHtml(msg.reasoning)}</div></details>`
+          : "";
       const statusHtml = msg.status
         ? `<div class="status-banner">${escapeHtml(msg.status)}</div>`
         : "";
       const bodyHtml = `<div class="markdown-body">${renderMarkdown(msg.content || (msg._pending ? "..." : ""))}</div>`;
       const badges = [];
+      const toolDetails = [];
       if (Array.isArray(msg.tools)) {
         for (const t of msg.tools) {
           badges.push(`<span class="badge">Tool: ${escapeHtml(t.name)}</span>`);
+          if (verbose) {
+            const argsTxt = t.arguments ? JSON.stringify(t.arguments) : "{}";
+            const prevTxt = t.result_preview ? ` -> ${t.result_preview}` : "";
+            toolDetails.push(`${t.name}(${argsTxt})${prevTxt}`);
+          }
         }
       }
       if (msg.sources?.rag) {
@@ -278,9 +302,14 @@ function renderMessages() {
         }
       }
       const badgesHtml = badges.length ? `<div class="badges-row">${badges.join("")}</div>` : "";
-      const metaHtml = msg.metaText
-        ? `<div class="msg-meta">${escapeHtml(msg.metaText)}</div>`
-        : "";
+      const toolDetailHtml =
+        verbose && toolDetails.length
+          ? `<div class="tool-detail-box">${escapeHtml(toolDetails.join("\n"))}</div>`
+          : "";
+      const metaHtml =
+        verbose && msg.metaText
+          ? `<div class="msg-meta">${escapeHtml(msg.metaText)}</div>`
+          : "";
       return `
         <div class="msg-row assistant">
           <div class="msg-bubble">
@@ -288,6 +317,7 @@ function renderMessages() {
             ${thinkingHtml}
             ${bodyHtml}
             ${badgesHtml}
+            ${toolDetailHtml}
           </div>
           ${metaHtml}
         </div>`;
@@ -524,6 +554,7 @@ el.tempResetBtn.addEventListener("click", () => {
 });
 el.maxTokensSelect.addEventListener("change", () => {
   state.params.maxTokens = Number(el.maxTokensSelect.value);
+  updateHeaderPills();
 });
 el.ragToggle.addEventListener("click", () => {
   state.params.useRag = !state.params.useRag;
@@ -541,6 +572,20 @@ el.toolsToggle.addEventListener("click", () => {
   el.toolsToggle.textContent = `Tools: ${state.params.enableTools ? "Ein" : "Aus"}`;
   updateHeaderPills();
 });
+el.verboseToggle.addEventListener("click", () => {
+  state.params.verbose = !state.params.verbose;
+  localStorage.setItem("wintermute_verbose", state.params.verbose ? "1" : "0");
+  el.verboseToggle.classList.toggle("active", state.params.verbose);
+  el.verboseToggle.textContent = `Verbose: ${state.params.verbose ? "Ein" : "Aus"}`;
+  updateHeaderPills();
+  renderMessages();
+});
+
+function syncVerboseButton() {
+  el.verboseToggle.classList.toggle("active", state.params.verbose);
+  el.verboseToggle.textContent = `Verbose: ${state.params.verbose ? "Ein" : "Aus"}`;
+}
+syncVerboseButton();
 
 function autoResizeInput() {
   el.promptInput.style.height = "auto";
@@ -654,7 +699,11 @@ async function sendMessage() {
         if (evt.type === "status") {
           assistantMsg.status = evt.message || "";
         } else if (evt.type === "tool_call") {
-          assistantMsg.tools.push({ name: evt.name, arguments: evt.arguments });
+          assistantMsg.tools.push({
+            name: evt.name,
+            arguments: evt.arguments,
+            result_preview: evt.result_preview || "",
+          });
         } else if (evt.type === "reasoning") {
           assistantMsg.reasoning += evt.content || "";
         } else if (evt.type === "delta") {
