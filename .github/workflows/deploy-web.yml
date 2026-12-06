@@ -30,19 +30,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build clean deploy-web directory
+      - name: Prepare clean web snapshot
         run: |
-          mkdir -p /tmp/deploy-web
-          cp -a web/. /tmp/deploy-web/
-          rm -rf /tmp/deploy-web/tests /tmp/deploy-web/.venv /tmp/deploy-web/.pytest_cache /tmp/deploy-web/__pycache__
-          rm -f /tmp/deploy-web/.env
-      - name: Push to deploy-web branch
+          mkdir -p /tmp/deploy-web-src
+          cp -a web/. /tmp/deploy-web-src/
+          rm -rf /tmp/deploy-web-src/tests /tmp/deploy-web-src/.venv /tmp/deploy-web-src/.pytest_cache /tmp/deploy-web-src/__pycache__
+          rm -f /tmp/deploy-web-src/.env
+      - name: Fast-forward commit to deploy-web branch
         run: |
-          cd /tmp/deploy-web
-          git init -b deploy-web
+          REPO_URL="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          if git ls-remote --exit-code --heads "$REPO_URL" deploy-web >/dev/null 2>&1; then
+            git clone --branch deploy-web --single-branch "$REPO_URL" /tmp/deploy-web-repo
+          else
+            mkdir -p /tmp/deploy-web-repo
+            git -C /tmp/deploy-web-repo init -b deploy-web
+            git -C /tmp/deploy-web-repo remote add origin "$REPO_URL"
+          fi
+          rsync -a --delete --exclude='.git' /tmp/deploy-web-src/ /tmp/deploy-web-repo/
+          cd /tmp/deploy-web-repo
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to deploy."
+            exit 0
+          fi
           git commit -m "Deploy web from main (${GITHUB_SHA::7})"
-          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
-          git push --force origin deploy-web
+          git push origin deploy-web
