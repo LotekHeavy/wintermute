@@ -279,6 +279,7 @@ async def test_no_local_fs_or_shell_tools_exposed(tmp_path: Path) -> None:
         "swiss_geo",
         "wikipedia",
         "swiss_directory",
+        "swiss_company",
     }
 
     for removed in ("list_local_dir", "read_local_file", "write_sandbox_file"):
@@ -540,6 +541,78 @@ async def test_swiss_directory_structured_keyless_and_rate_limit() -> None:
 
     reset_cooldown()
 
+
+@pytest.mark.asyncio
+async def test_swiss_company_zefix_search_uid_and_unconfigured() -> None:
+    from wintermute.tools.swiss_company import query_zefix
+
+    unconf = await query_zefix(name="Migros")
+    assert unconf["ok"] is False
+    assert unconf["not_configured"] is True
+    assert "web_search" in unconf["fallback_hint"]
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"].startswith("Basic ")
+        if request.url.path.endswith("/company/search"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "name": "Migros-Genossenschafts-Bund",
+                        "uid": "CHE-105.909.036",
+                        "ehraid": 12345,
+                        "legalForm": {"shortName": {"de": "Genossenschaft"}},
+                        "legalSeat": "Zürich",
+                        "canton": "ZH",
+                        "status": "ACTIVE",
+                        "purpose": "Detailhandel und Dienstleistung",
+                        "address": {
+                            "street": "Limmatstrasse",
+                            "houseNumber": "152",
+                            "swissZipCode": "8005",
+                            "city": "Zürich",
+                        },
+                    }
+                ],
+            )
+        if request.url.path.endswith("/company/uid/CHE105909036"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "name": "Migros-Genossenschafts-Bund",
+                        "uid": "CHE-105.909.036",
+                        "ehraid": 12345,
+                        "legalSeat": "Zürich",
+                        "canton": "ZH",
+                        "status": "ACTIVE",
+                    }
+                ],
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        res_search = await query_zefix(
+            name="Migros",
+            canton="zh",
+            username="zefix_user",
+            password="secret",
+            client=client,
+        )
+        assert res_search["ok"] is True
+        assert res_search["companies"][0]["uid"] == "CHE-105.909.036"
+        assert res_search["companies"][0]["legal_form"] == "Genossenschaft"
+        assert res_search["companies"][0]["address"] == "Limmatstrasse 152, 8005 Zürich"
+
+        res_uid = await query_zefix(
+            uid="CHE-105.909.036",
+            username="zefix_user",
+            password="secret",
+            client=client,
+        )
+        assert res_uid["ok"] is True
+        assert res_uid["companies"][0]["name"] == "Migros-Genossenschafts-Bund"
+
     structured_xml = """<?xml version="1.0" encoding="utf-8" ?>
     <feed xmlns="http://www.w3.org/2005/Atom"
           xmlns:openSearch="http://a9.com/-/spec/opensearchrss/1.0/"
@@ -612,3 +685,75 @@ async def test_swiss_directory_structured_keyless_and_rate_limit() -> None:
         assert res_cd["rate_limited"] is True
 
     reset_cooldown()
+
+
+@pytest.mark.asyncio
+async def test_swiss_company_zefix_search_uid_and_unconfigured() -> None:
+    from wintermute.tools.swiss_company import query_zefix
+
+    unconf = await query_zefix(name="Migros")
+    assert unconf["ok"] is False
+    assert unconf["not_configured"] is True
+    assert "web_search" in unconf["fallback_hint"]
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"].startswith("Basic ")
+        if request.url.path.endswith("/company/search"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "name": "Migros-Genossenschafts-Bund",
+                        "uid": "CHE-105.909.036",
+                        "ehraid": 12345,
+                        "legalForm": {"shortName": {"de": "Genossenschaft"}},
+                        "legalSeat": "Zürich",
+                        "canton": "ZH",
+                        "status": "ACTIVE",
+                        "purpose": "Detailhandel und Dienstleistung",
+                        "address": {
+                            "street": "Limmatstrasse",
+                            "houseNumber": "152",
+                            "swissZipCode": "8005",
+                            "city": "Zürich",
+                        },
+                    }
+                ],
+            )
+        if request.url.path.endswith("/company/uid/CHE105909036"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "name": "Migros-Genossenschafts-Bund",
+                        "uid": "CHE-105.909.036",
+                        "ehraid": 12345,
+                        "legalSeat": "Zürich",
+                        "canton": "ZH",
+                        "status": "ACTIVE",
+                    }
+                ],
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        res_search = await query_zefix(
+            name="Migros",
+            canton="zh",
+            username="zefix_user",
+            password="secret",
+            client=client,
+        )
+        assert res_search["ok"] is True
+        assert res_search["companies"][0]["uid"] == "CHE-105.909.036"
+        assert res_search["companies"][0]["legal_form"] == "Genossenschaft"
+        assert res_search["companies"][0]["address"] == "Limmatstrasse 152, 8005 Zürich"
+
+        res_uid = await query_zefix(
+            uid="CHE-105.909.036",
+            username="zefix_user",
+            password="secret",
+            client=client,
+        )
+        assert res_uid["ok"] is True
+        assert res_uid["companies"][0]["name"] == "Migros-Genossenschafts-Bund"

@@ -204,6 +204,8 @@ class Settings(BaseSettings):
     api_ssl_keyfile: str = ""
 
     search_ch_api_key: str = ""
+    zefix_api_username: str = ""
+    zefix_api_password: str = ""
 
     yaml_config: YAMLConfig = Field(default_factory=YAMLConfig)
 

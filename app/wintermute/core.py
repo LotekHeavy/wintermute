@@ -174,7 +174,11 @@ class WintermuteCore:
         tz_label = now_local.tzname() or "CET"
         runtime_line = (
             f"[Runtime Context] Local date/time: {now_local.strftime('%A, %d.%m.%Y %H:%M')} ({tz_label}). "
-            "Default location: Zumikon / Zürich, Switzerland."
+            "Default location: Zumikon / Zürich, Switzerland.\n"
+            "[Tool Routing] Prefer specialized tools over generic web_search: swiss_transport (SBB/ÖV), "
+            "swiss_geo (swisstopo/coordinates/elevation), swiss_directory (search.ch phone/address), "
+            "swiss_company (Zefix register), wikipedia (encyclopedia), get_weather (forecast), "
+            "fetch_rss_feeds (news), search_local_rag (local docs). You may combine multiple tools across turns and fall back to web_search if a tool is unavailable."
         )
         saved_feeds = self.rss.list_feeds()
         if saved_feeds:

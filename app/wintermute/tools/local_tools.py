@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from wintermute.tools.swiss_company import query_zefix
 from wintermute.tools.swiss_directory import query_search_ch
 from wintermute.tools.swiss_geo import query_swiss_geo
 from wintermute.tools.swiss_transport import query_swiss_transport
@@ -583,6 +584,36 @@ class ToolRegistry:
                     },
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "swiss_company",
+                    "description": (
+                        "Query the Swiss commercial register (Zefix) for company details, UID, legal form, "
+                        "address, purpose, and status. If not_configured or unavailable, fall back to web_search or swiss_directory."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "name": {
+                                "type": "string",
+                                "description": "Company name (e.g. 'Migros', 'SBB AG')",
+                            },
+                            "uid": {
+                                "type": "string",
+                                "description": "Swiss UID number (e.g. 'CHE-105.909.036')",
+                            },
+                            "canton": {
+                                "type": "string",
+                                "description": "Optional 2-letter Swiss canton code (e.g. 'ZH', 'BE')",
+                            },
+                            "active_only": {"type": "boolean", "default": True},
+                            "limit": {"type": "integer", "default": 5},
+                        },
+                        "required": [],
+                    },
+                },
+            },
         ]
 
         return tools
@@ -711,6 +742,18 @@ class ToolRegistry:
                     lang=str(arguments.get("lang") or "de"),
                     limit=int(arguments.get("limit", 5)),
                     api_key=self._core.settings.search_ch_api_key,
+                )
+                return json.dumps(res, ensure_ascii=False)
+
+            if name == "swiss_company":
+                res = await query_zefix(
+                    name=arguments.get("name"),
+                    uid=arguments.get("uid"),
+                    canton=arguments.get("canton"),
+                    active_only=bool(arguments.get("active_only", True)),
+                    limit=int(arguments.get("limit", 5)),
+                    username=self._core.settings.zefix_api_username,
+                    password=self._core.settings.zefix_api_password,
                 )
                 return json.dumps(res, ensure_ascii=False)
 
