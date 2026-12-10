@@ -27,6 +27,17 @@ class EmbeddingEngine:
         self._tmp_dir = tmp_dir or (cache_dir.parent / ".tmp_embed")
         self._cpu_model: Any | None = None
 
+    def is_available_locally(self) -> bool:
+        """Return True if CPU model is loaded or cached locally without downloading."""
+        if self._cpu_model is not None:
+            return True
+        if self._cache_dir.is_dir():
+            try:
+                return any(self._cache_dir.iterdir())
+            except OSError:
+                return False
+        return False
+
     def _get_cpu_model(self) -> Any:
         if self._cpu_model is None:
             os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")

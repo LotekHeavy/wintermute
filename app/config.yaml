@@ -38,6 +38,11 @@ agent:
   enable_tools: true
   max_tool_rounds: 4
   auto_compact_threshold: 0.75
+  dynamic_tool_selection: true
+  max_tools_per_turn: 6
+  semantic_tool_routing: true
+  tool_timeout_seconds: 30.0
+  mcp_discovery_ttl_seconds: 300
 
 rag:
   embedding_model: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2

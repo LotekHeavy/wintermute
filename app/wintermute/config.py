@@ -65,6 +65,11 @@ class AgentConfig(BaseModel):
     enable_tools: bool = True
     max_tool_rounds: int = 4
     auto_compact_threshold: float = 0.75
+    dynamic_tool_selection: bool = True
+    max_tools_per_turn: int = 6
+    semantic_tool_routing: bool = True
+    tool_timeout_seconds: float = 30.0
+    mcp_discovery_ttl_seconds: int = 300
 
 
 class RAGConfig(BaseModel):

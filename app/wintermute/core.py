@@ -10,7 +10,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from wintermute.client import ChatChunk, StreamStats, WintermuteLLMClient
+from wintermute.client import (
+    ChatChunk,
+    LLMServerUnavailableError,
+    StreamStats,
+    WintermuteLLMClient,
+)
 from wintermute.config import Settings, get_settings
 from wintermute.mcp_ext_client import ExternalMCPManager
 from wintermute.models import ModelInfo, ModelManager, ModelSwitchInProgressError
@@ -33,6 +38,7 @@ from wintermute.router import ForceMode, HeuristicRouter, RouteDecision, WebMode
 from wintermute.sanitizer import sanitize_messages
 from wintermute.sessions import ChatSession, SessionManager
 from wintermute.skills import SkillManager
+from wintermute.tool_router import ToolRouter
 from wintermute.tools.local_tools import ToolRegistry
 from wintermute.tools.rss import RSSFeedManager
 from wintermute.tools.web_search import WebSearchResult, search_web
@@ -72,6 +78,25 @@ class AgentTurnResult:
 def _extract_last_user_text(messages: list[dict[str, Any]]) -> str:
     for msg in reversed(messages):
         if msg.get("role") == "user":
+            content = msg.get("content", "")
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                return " ".join(
+                    str(part.get("text", ""))
+                    for part in content
+                    if isinstance(part, dict) and part.get("type") == "text"
+                )
+    return ""
+
+
+def _extract_previous_user_text(messages: list[dict[str, Any]]) -> str:
+    seen_last = False
+    for msg in reversed(messages):
+        if msg.get("role") == "user":
+            if not seen_last:
+                seen_last = True
+                continue
             content = msg.get("content", "")
             if isinstance(content, str):
                 return content
@@ -263,6 +288,10 @@ class WintermuteCore:
             state_file=self.settings.skills_state_path,
         )
         self.models = ModelManager(self.settings)
+        self.tool_router = ToolRouter(
+            embedder=self.embedder,
+            semantic_enabled=self.settings.yaml_config.agent.semantic_tool_routing,
+        )
 
     def list_models(self) -> list[ModelInfo]:
         """Return all discovered GGUF models with default and active status."""
@@ -288,6 +317,7 @@ class WintermuteCore:
         extra_skills: list[str] | None = None,
         user_prompt: str | None = None,
         is_admin: bool = True,
+        tools_enabled: bool = False,
     ) -> PreparedTurn:
         """Sanitize history, route fast/think, and optionally inject RAG/Web context."""
         sanitized = sanitize_messages(messages)
@@ -312,7 +342,7 @@ class WintermuteCore:
 
         resolved_web_mode: WebMode = web_mode if web_mode is not None else ("on" if use_web else "off")
         do_web = resolved_web_mode == "on" or (
-            resolved_web_mode == "auto" and should_use_web(user_query)
+            resolved_web_mode == "auto" and not tools_enabled and should_use_web(user_query)
         )
         if do_web and user_query:
             if on_status is not None:
@@ -329,11 +359,14 @@ class WintermuteCore:
         runtime_line = (
             f"[Runtime Context] Local date/time: {now_local.strftime('%A, %d.%m.%Y %H:%M')} ({tz_label}). "
             "Default location: Zumikon / Zürich, Switzerland.\n"
-            "[Tool Routing] Prefer specialized tools over generic web_search: swiss_transport (SBB/ÖV), "
+            "[Tool Routing] Choose and combine relevant tools automatically without waiting for the user to name them. "
+            "You may call multiple tools in parallel in a single turn when a question spans multiple domains (e.g. weather + SBB transport). "
+            "Prefer specialized tools over generic web_search: swiss_transport (SBB/ÖV), "
             "swiss_geo (swisstopo/coordinates/elevation), swiss_directory (search.ch phone/address), "
             "swiss_company (Zefix register), swiss_gov_news (Bundesrat/Bund press releases), "
             "wikipedia (encyclopedia), get_weather (forecast), "
-            "fetch_rss_feeds (news), search_local_rag (local docs). You may combine multiple tools across turns and fall back to web_search if a tool is unavailable.\n"
+            "fetch_rss_feeds (news), search_local_rag (local docs), or mcp__* tools (e.g. Swiss law). "
+            "Fall back to web_search if a specialized tool fails, returns empty, or is rate-limited.\n"
             "[Citations] Whenever you use tool results, RAG documents, or web search results, cite the source briefly (e.g. document title or Markdown link). Never invent URLs when answering from general knowledge.\n"
             "[Formatting] Use plain Unicode symbols (→, ≈, ≤, ≥, °C, ×) in normal prose instead of LaTeX $...$ math delimiters; reserve LaTeX only for complex equations."
         )
@@ -341,9 +374,21 @@ class WintermuteCore:
         if saved_feeds:
             feed_names = ", ".join(f["name"] for f in saved_feeds)
             runtime_line += (
-                f" Saved RSS feeds: {feed_names}. "
+                f"\nSaved RSS feeds: {feed_names}. "
                 "Prefer fetch_rss_feeds for breaking/live items or search_local_rag(tag='rss') for synced feed history."
             )
+        try:
+            rag_tags = list_tags(self.settings.rag_db_path)
+        except Exception:
+            rag_tags = []
+        if rag_tags:
+            top_tags = ", ".join(
+                f"{t['tag']} ({t['count']})" for t in rag_tags[:15] if t.get("tag")
+            )
+            if top_tags:
+                runtime_line += (
+                    f"\nLocal RAG tags: {top_tags}. Use search_local_rag when relevant."
+                )
         sys_parts: list[str] = []
         base_prompt = (
             self.settings.effective_system_prompt
@@ -692,6 +737,10 @@ class WintermuteCore:
         is_admin: bool = True,
     ) -> AgentTurnResult:
         """Run a streaming, LLM-agnostic OpenAI tool-calling turn with plain-chat fallback."""
+        agent_cfg = self.settings.yaml_config.agent
+        tools_enabled = (
+            agent_cfg.enable_tools if enable_tools is None else enable_tools
+        )
         prepared = await self.prepare_turn(
             messages=messages,
             force_mode=force_mode,
@@ -702,10 +751,7 @@ class WintermuteCore:
             extra_skills=extra_skills,
             user_prompt=user_prompt,
             is_admin=is_admin,
-        )
-        agent_cfg = self.settings.yaml_config.agent
-        tools_enabled = (
-            agent_cfg.enable_tools if enable_tools is None else enable_tools
+            tools_enabled=tools_enabled,
         )
 
         async def _stream_plain(msgs: list[dict[str, Any]]) -> tuple[str, str, StreamStats]:
@@ -753,17 +799,61 @@ class WintermuteCore:
             )
 
         registry = ToolRegistry(self)
-        openai_tools = registry.openai_tools()
+        all_tools = await registry.openai_tools_with_mcp(
+            ttl_seconds=float(agent_cfg.mcp_discovery_ttl_seconds)
+        )
         if not is_admin:
             admin_only_tools = {"get_system_metrics", "ingest_web_resources"}
-            openai_tools = [
+            all_tools = [
                 t
-                for t in openai_tools
+                for t in all_tools
                 if str((t.get("function") or {}).get("name", "")) not in admin_only_tools
             ]
+
+        if agent_cfg.dynamic_tool_selection:
+            user_query = _extract_last_user_text(prepared.messages)
+            prev_query = _extract_previous_user_text(prepared.messages)
+            try:
+                rag_tag_names = [
+                    str(t["tag"])
+                    for t in list_tags(self.settings.rag_db_path)
+                    if t.get("tag")
+                ]
+            except Exception:
+                rag_tag_names = []
+            rss_feed_names = [
+                str(fd.get("name", ""))
+                for fd in self.rss.list_feeds()
+                if fd.get("name")
+            ]
+            selection = await asyncio.to_thread(
+                self.tool_router.select_tools,
+                user_query,
+                all_tools,
+                agent_cfg.max_tools_per_turn,
+                prev_query,
+                rag_tag_names,
+                rss_feed_names,
+            )
+            openai_tools = selection.tools
+            if (
+                force_mode == "auto"
+                and prepared.decision.mode == "fast"
+                and len(selection.matched_domains) >= 2
+            ):
+                prepared.decision = RouteDecision(
+                    mode="think",
+                    temperature=self.settings.yaml_config.router.think_temperature,
+                    enable_thinking=True,
+                    reason=f"multi_tool:{'+'.join(selection.matched_domains[:3])}",
+                )
+        else:
+            openai_tools = all_tools
+
         working_messages = list(prepared.messages)
         tool_events: list[ToolEvent] = []
         web_results = list(prepared.web_results)
+        seen_calls: set[str] = set()
         slot_ctx = max(
             2048,
             self.settings.llama_ctx_size // max(1, self.settings.llama_parallel),
@@ -858,6 +948,7 @@ class WintermuteCore:
                     "tool_calls": assembled_tool_calls,
                 }
             )
+            parsed_calls: list[tuple[dict[str, Any], str, dict[str, Any], str, bool]] = []
             for tc in assembled_tool_calls:
                 fn = tc.get("function") or {}
                 fn_name = str(fn.get("name", ""))
@@ -870,10 +961,53 @@ class WintermuteCore:
                     )
                 except json.JSONDecodeError:
                     parsed_args = {}
+                call_key = f"{fn_name}:{json.dumps(parsed_args, sort_keys=True, ensure_ascii=False)}"
+                is_dup = call_key in seen_calls
+                seen_calls.add(call_key)
+                parsed_calls.append((tc, fn_name, parsed_args, call_key, is_dup))
 
-                if on_status is not None:
-                    on_status(f"EXEC MODULE :: {fn_name}...")
-                result_str = await registry.execute(fn_name, parsed_args)
+            async def _run_one(
+                fn_name: str, parsed_args: dict[str, Any], is_dup: bool
+            ) -> str:
+                if is_dup:
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "duplicate_call": True,
+                            "hint": (
+                                "Already called with identical arguments in this turn. "
+                                "Use the previous result or try a different query/fallback tool."
+                            ),
+                        }
+                    )
+                try:
+                    return await asyncio.wait_for(
+                        registry.execute(fn_name, parsed_args),
+                        timeout=float(agent_cfg.tool_timeout_seconds),
+                    )
+                except TimeoutError:
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "error": f"Tool '{fn_name}' timed out after {agent_cfg.tool_timeout_seconds}s",
+                            "hint": "Try web_search or answer with available information.",
+                        }
+                    )
+
+            non_dup_names = [fn_name for _, fn_name, _, _, is_dup in parsed_calls if not is_dup]
+            if on_status is not None and non_dup_names:
+                on_status(f"EXEC MODULE :: {', '.join(non_dup_names)}...")
+
+            results_list = await asyncio.gather(
+                *[
+                    _run_one(fn_name, parsed_args, is_dup)
+                    for _, fn_name, parsed_args, _, is_dup in parsed_calls
+                ]
+            )
+
+            for (tc, fn_name, parsed_args, _, _), result_str in zip(
+                parsed_calls, results_list
+            ):
                 ext_web, ext_rag = _extract_tool_sources(fn_name, result_str)
                 seen_urls = {w.url for w in web_results if w.url}
                 for w in ext_web:

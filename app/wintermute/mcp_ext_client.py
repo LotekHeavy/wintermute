@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -27,6 +28,9 @@ class ExternalMCPManager:
 
     def __init__(self, servers: list[MCPServerConfig]) -> None:
         self._servers = {s.name: s for s in servers if s.enabled}
+        self._tools_cache: list[ExternalMCPTool] = []
+        self._tools_cache_ts: float = 0.0
+        self._last_had_error: bool = False
 
     @property
     def server_names(self) -> list[str]:
@@ -77,6 +81,38 @@ class ExternalMCPManager:
             except Exception as exc:
                 errors[name] = f"{type(exc).__name__}: {exc}"
         return tools, errors
+
+    async def get_cached_tools(
+        self, ttl_seconds: float = 300.0, force_refresh: bool = False
+    ) -> list[ExternalMCPTool]:
+        """Return cached MCP tools, refreshing when TTL expires (shorter cooldown on error)."""
+        if not self._servers:
+            return []
+
+        now = time.monotonic()
+        effective_ttl = (
+            min(30.0, max(5.0, ttl_seconds / 5.0))
+            if self._last_had_error
+            else ttl_seconds
+        )
+        if (
+            not force_refresh
+            and self._tools_cache_ts > 0.0
+            and (now - self._tools_cache_ts) < effective_ttl
+        ):
+            return list(self._tools_cache)
+
+        try:
+            tools, errors = await self.list_all_tools()
+        except Exception:
+            self._tools_cache_ts = now
+            self._last_had_error = True
+            return list(self._tools_cache)
+
+        self._tools_cache = list(tools)
+        self._tools_cache_ts = now
+        self._last_had_error = bool(errors)
+        return list(self._tools_cache)
 
     async def call_tool(
         self, server_name: str, tool_name: str, arguments: dict[str, Any]

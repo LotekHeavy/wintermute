@@ -136,3 +136,154 @@ def test_extract_tool_sources_all_tools() -> None:
         json.dumps([{"title": "Handbuch", "source": "docs/handbuch.pdf", "score": 0.9, "content": "..."}]),
     )
     assert not w6 and len(r6) == 1 and r6[0].title == "Handbuch"
+
+
+@pytest.mark.asyncio
+async def test_web_mode_auto_skips_preemptive_search_when_tools_enabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+
+    async def _fake_search(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return []
+
+    monkeypatch.setattr("wintermute.core.search_web", _fake_search)
+    settings = Settings(
+        wintermute_root=tmp_path,
+        wintermute_config_path=tmp_path / "app" / "config.yaml",
+        yaml_config=YAMLConfig(),
+    )
+    ensure_directories(settings)
+    core = WintermuteCore(settings=settings)
+
+    await core.prepare_turn(
+        messages=[{"role": "user", "content": "Wie ist das Wetter heute?"}],
+        web_mode="auto",
+        tools_enabled=True,
+    )
+    assert calls == 0
+
+    await core.prepare_turn(
+        messages=[{"role": "user", "content": "Wie ist das Wetter heute?"}],
+        web_mode="auto",
+        tools_enabled=False,
+    )
+    assert calls == 1
+
+    await core.prepare_turn(
+        messages=[{"role": "user", "content": "Wie ist das Wetter heute?"}],
+        web_mode="on",
+        tools_enabled=True,
+    )
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_prepare_turn_includes_rag_tags_inventory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = Settings(
+        wintermute_root=tmp_path,
+        wintermute_config_path=tmp_path / "app" / "config.yaml",
+        yaml_config=YAMLConfig(),
+    )
+    ensure_directories(settings)
+    monkeypatch.setattr(
+        "wintermute.core.list_tags",
+        lambda _path: [{"tag": "security", "count": 12}, {"tag": "python", "count": 5}],
+    )
+    core = WintermuteCore(settings=settings)
+    prepared = await core.prepare_turn(messages=[{"role": "user", "content": "Hallo"}])
+    sys_content = prepared.messages[0]["content"]
+    assert "Local RAG tags: security (12), python (5)." in sys_content
+
+
+@pytest.mark.asyncio
+async def test_run_agent_turn_parallel_execution_dedup_and_think_escalation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import json
+    import time
+
+    from wintermute.client import ChatChunk, StreamStats
+
+    settings = Settings(
+        wintermute_root=tmp_path,
+        wintermute_config_path=tmp_path / "app" / "config.yaml",
+        yaml_config=YAMLConfig(),
+    )
+    ensure_directories(settings)
+    core = WintermuteCore(settings=settings)
+
+    round_num = 0
+    seen_tools_per_round: list[list[str]] = []
+
+    async def _fake_stream_chat(messages, decision, max_tokens=None, temperature=None, tools=None):
+        nonlocal round_num
+        round_num += 1
+        if tools:
+            seen_tools_per_round.append([t["function"]["name"] for t in tools])
+
+        stats = StreamStats(ttft_ms=10.0, total_ms=20.0, completion_tokens=5, tokens_per_second=100.0)
+        if round_num == 1:
+            yield ChatChunk(
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "get_weather", "arguments": json.dumps({"location": "Bern"})},
+                    },
+                    {
+                        "id": "call_2",
+                        "type": "function",
+                        "function": {"name": "swiss_transport", "arguments": json.dumps({"from_station": "Zumikon", "to_station": "Bern"})},
+                    },
+                ],
+                stats=stats,
+            )
+        elif round_num == 2:
+            # Duplicate call should be guarded without re-executing
+            yield ChatChunk(
+                tool_calls=[
+                    {
+                        "id": "call_3",
+                        "type": "function",
+                        "function": {"name": "get_weather", "arguments": json.dumps({"location": "Bern"})},
+                    }
+                ],
+                stats=stats,
+            )
+        else:
+            yield ChatChunk(content="Zug fährt um 10:02, Wetter in Bern ist sonnig.", stats=stats)
+
+    monkeypatch.setattr(core.llm, "stream_chat", _fake_stream_chat)
+
+    exec_counts: dict[str, int] = {"get_weather": 0, "swiss_transport": 0}
+
+    async def _fake_execute(self, name: str, arguments: dict):
+        exec_counts[name] = exec_counts.get(name, 0) + 1
+        await asyncio.sleep(0.15)
+        return json.dumps({"ok": True, "tool": name})
+
+    monkeypatch.setattr("wintermute.tools.local_tools.ToolRegistry.execute", _fake_execute)
+
+    t0 = time.perf_counter()
+    res = await core.run_agent_turn(
+        messages=[{"role": "user", "content": "Wann fährt der nächste Zug nach Bern und wie wird das Wetter dort?"}],
+        force_mode="auto",
+        web_mode="auto",
+    )
+    elapsed = time.perf_counter() - t0
+
+    assert elapsed < 0.28, f"Expected parallel execution < 0.28s, took {elapsed:.3f}s"
+    assert exec_counts["get_weather"] == 1
+    assert exec_counts["swiss_transport"] == 1
+    assert len(res.tool_events) == 3
+    assert "duplicate_call" in res.tool_events[2].result_preview
+    assert res.prepared.decision.mode == "think"
+    assert res.prepared.decision.reason.startswith("multi_tool:")
+    assert "get_weather" in seen_tools_per_round[0]
+    assert "swiss_transport" in seen_tools_per_round[0]

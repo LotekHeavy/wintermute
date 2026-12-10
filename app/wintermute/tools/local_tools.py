@@ -8,6 +8,7 @@ import json
 import math
 import operator
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -16,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from wintermute.mcp_ext_client import ExternalMCPTool
 from wintermute.tools.browser_fetch import fetch_url_with_browser
 from wintermute.tools.swiss_company import query_zefix
 from wintermute.tools.swiss_directory import query_search_ch
@@ -309,11 +311,20 @@ async def fetch_weather(location: str = "Zumikon, Switzerland") -> dict[str, Any
     }
 
 
+def _sanitize_mcp_tool_name(server_name: str, tool_name: str) -> str:
+    """Build an OpenAI-safe function name mcp__<server>__<tool> (<= 64 chars)."""
+    srv = re.sub(r"[^a-zA-Z0-9_-]", "_", server_name).strip("_") or "mcp"
+    tool = re.sub(r"[^a-zA-Z0-9_-]", "_", tool_name).strip("_") or "tool"
+    raw = f"mcp__{srv}__{tool}"
+    return raw[:64]
+
+
 class ToolRegistry:
     """OpenAI-compatible tool schema builder and safe dispatcher."""
 
     def __init__(self, core: WintermuteCore) -> None:
         self._core = core
+        self._mcp_tool_map: dict[str, tuple[str, str]] = {}
 
     def openai_tools(self) -> list[dict[str, Any]]:
         """Return OpenAI tool definitions for /v1/chat/completions."""
@@ -667,9 +678,83 @@ class ToolRegistry:
 
         return tools
 
+    def build_mcp_tools(
+        self, mcp_tools: list[ExternalMCPTool]
+    ) -> list[dict[str, Any]]:
+        """Convert discovered external MCP tools into first-class OpenAI schemas."""
+        built: list[dict[str, Any]] = []
+        for item in mcp_tools:
+            base_name = _sanitize_mcp_tool_name(item.server_name, item.name)
+            fn_name = base_name
+            suffix = 2
+            while fn_name in self._mcp_tool_map and self._mcp_tool_map[fn_name] != (
+                item.server_name,
+                item.name,
+            ):
+                tail = f"_{suffix}"
+                fn_name = f"{base_name[: 64 - len(tail)]}{tail}"
+                suffix += 1
+            self._mcp_tool_map[fn_name] = (item.server_name, item.name)
+
+            raw_schema = dict(item.input_schema or {})
+            properties = raw_schema.get("properties")
+            required = raw_schema.get("required")
+            parameters: dict[str, Any] = {
+                "type": "object",
+                "properties": dict(properties) if isinstance(properties, dict) else {},
+                "required": list(required) if isinstance(required, list) else [],
+            }
+            desc = (item.description or f"External MCP tool {item.name} on {item.server_name}").strip()
+            built.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": fn_name,
+                        "description": f"[{item.server_name} MCP] {desc[:360]}",
+                        "parameters": parameters,
+                    },
+                }
+            )
+        return built
+
+    async def openai_tools_with_mcp(
+        self, ttl_seconds: float = 300.0
+    ) -> list[dict[str, Any]]:
+        """Return local OpenAI tool definitions plus cached external MCP tool schemas."""
+        self._mcp_tool_map.clear()
+        base_tools = self.openai_tools()
+        mcp_tools = await self._core.mcp_manager.get_cached_tools(
+            ttl_seconds=ttl_seconds
+        )
+        if not mcp_tools:
+            return base_tools
+
+        discovered_servers = {t.server_name for t in mcp_tools}
+        configured_servers = set(self._core.mcp_manager.server_names)
+        all_servers_discovered = configured_servers.issubset(discovered_servers)
+        filtered = (
+            [
+                t
+                for t in base_tools
+                if str((t.get("function") or {}).get("name", "")) != "call_external_mcp"
+            ]
+            if all_servers_discovered
+            else base_tools
+        )
+        return [*filtered, *self.build_mcp_tools(mcp_tools)]
+
     async def execute(self, name: str, arguments: dict[str, Any]) -> str:
         """Execute a registered tool and return a compact JSON string."""
         try:
+            if name in self._mcp_tool_map:
+                srv_name, remote_tool = self._mcp_tool_map[name]
+                res = await self._core.mcp_manager.call_tool(
+                    server_name=srv_name,
+                    tool_name=remote_tool,
+                    arguments=arguments,
+                )
+                return json.dumps(res, ensure_ascii=False)
+
             if name == "get_system_metrics":
                 return json.dumps(get_system_metrics(self._core.settings.wintermute_root))
 
