@@ -1,9 +1,9 @@
-const CACHE_NAME = "wintermute-shell-v15";
+const CACHE_NAME = "wintermute-shell-v16";
 const SHELL_ASSETS = [
   "/manifest.webmanifest",
-  "/static/styles.css?v=15",
-  "/static/app.js?v=15",
-  "/static/markdown.js?v=15",
+  "/static/styles.css?v=16",
+  "/static/app.js?v=16",
+  "/static/markdown.js?v=16",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png"
 ];
