@@ -12,7 +12,7 @@ COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r /app/requirements.txt
 
-COPY auth.py config.py hash_password.py server.py users_db.py /app/
+COPY auth.py config.py geoip.py hash_password.py server.py users_db.py /app/
 COPY static /app/static
 
 USER appuser

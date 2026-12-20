@@ -28,6 +28,7 @@ class WebSettings(BaseSettings):
     web_cookie_secure: bool = True
     web_allowed_origins: str = "https://wintermute.heavy.ch"
     web_users_db_path: str = str(Path(__file__).resolve().parent / "data" / "users.sqlite")
+    web_geoip_db_path: str = "/var/lib/GeoIP/GeoLite2-City.mmdb"
 
     web_host: str = "0.0.0.0"
     web_port: int = 8091

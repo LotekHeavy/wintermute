@@ -1,4 +1,4 @@
-import { escapeHtml, renderMarkdown } from "/static/markdown.js?v=17";
+import { escapeHtml, renderMarkdown } from "/static/markdown.js?v=18";
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -24,6 +24,8 @@ const state = {
   autoScroll: true,
   abortController: null,
   memoriesCache: [],
+  ipLocation: null,
+  gpsCache: null,
   params: {
     mode: "auto",
     temperature: null, // null => router default
@@ -32,6 +34,7 @@ const state = {
     useRag: false,
     webMode: "auto",
     enableTools: true,
+    locationMode: localStorage.getItem("wintermute_location_mode") || "auto",
     verbose: localStorage.getItem("wintermute_verbose") === "1",
   },
 };
@@ -105,6 +108,7 @@ const el = {
   ragToggle: document.getElementById("ragToggle"),
   webModeSelect: document.getElementById("webModeSelect"),
   toolsToggle: document.getElementById("toolsToggle"),
+  locationToggle: document.getElementById("locationToggle"),
   verboseToggle: document.getElementById("verboseToggle"),
   memoryModal: document.getElementById("memoryModal"),
   closeMemoryModal: document.getElementById("closeMemoryModal"),
@@ -852,6 +856,97 @@ el.verboseToggle.addEventListener("click", () => {
   renderMessages({ scroll: false });
 });
 
+const GPS_CACHE_TTL_MS = 10 * 60 * 1000;
+
+function syncLocationButton() {
+  if (!el.locationToggle) return;
+  const mode = state.params.locationMode;
+  el.locationToggle.classList.toggle("active", mode !== "off");
+  if (mode === "gps") {
+    const label = state.gpsCache
+      ? `${state.gpsCache.latitude.toFixed(3)}, ${state.gpsCache.longitude.toFixed(3)}`
+      : "Live-Abfrage beim Senden";
+    el.locationToggle.textContent = "Standort: GPS";
+    el.locationToggle.title = `Live Browser-GPS aktiv (${label})`;
+  } else if (mode === "off") {
+    el.locationToggle.textContent = "Standort: Aus";
+    el.locationToggle.title = "Automatischer Standort deaktiviert (Systemprompt-Fallback)";
+  } else {
+    const ipLabel = state.ipLocation?.label || state.ipLocation?.city || "Auto";
+    el.locationToggle.textContent = state.ipLocation?.city
+      ? `Standort: ${state.ipLocation.city}`
+      : "Standort: IP";
+    el.locationToggle.title = `IP-Standort (${ipLabel}) — Klicken für GPS / Aus`;
+  }
+}
+
+async function loadIpLocation() {
+  try {
+    const res = await fetch("/api/location/ip");
+    if (!res.ok) return;
+    const data = await res.json();
+    state.ipLocation = data.location || null;
+    syncLocationButton();
+  } catch {
+    // Non-critical
+  }
+}
+
+function getBrowserGpsLocation() {
+  return new Promise((resolve) => {
+    const now = Date.now();
+    if (state.gpsCache && now - state.gpsCache.fetchedAt < GPS_CACHE_TTL_MS) {
+      resolve({
+        source: "browser_gps",
+        latitude: state.gpsCache.latitude,
+        longitude: state.gpsCache.longitude,
+        accuracy_m: state.gpsCache.accuracy_m,
+      });
+      return;
+    }
+    if (!("geolocation" in navigator)) {
+      resolve(null);
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const gps = {
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy_m: pos.coords.accuracy,
+          fetchedAt: Date.now(),
+        };
+        state.gpsCache = gps;
+        syncLocationButton();
+        resolve({
+          source: "browser_gps",
+          latitude: gps.latitude,
+          longitude: gps.longitude,
+          accuracy_m: gps.accuracy_m,
+        });
+      },
+      () => {
+        resolve(null);
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: GPS_CACHE_TTL_MS }
+    );
+  });
+}
+
+if (el.locationToggle) {
+  el.locationToggle.addEventListener("click", async () => {
+    const order = ["auto", "gps", "off"];
+    const idx = order.indexOf(state.params.locationMode);
+    const next = order[(idx + 1) % order.length];
+    state.params.locationMode = next;
+    localStorage.setItem("wintermute_location_mode", next);
+    syncLocationButton();
+    if (next === "gps") {
+      await getBrowserGpsLocation();
+    }
+  });
+}
+
 function syncMemoryButton() {
   if (!el.memoryToggle) return;
   el.memoryToggle.classList.toggle("active", state.params.useMemory);
@@ -864,6 +959,7 @@ function syncVerboseButton() {
 }
 syncMemoryButton();
 syncVerboseButton();
+syncLocationButton();
 
 function autoResizeInput() {
   el.promptInput.style.height = "auto";
@@ -974,6 +1070,11 @@ async function sendMessage() {
   state.abortController = controller;
   setStreamingUI(true);
 
+  let userLocation = null;
+  if (state.params.locationMode === "gps") {
+    userLocation = await getBrowserGpsLocation();
+  }
+
   try {
     const res = await fetch("/api/chat", {
       method: "POST",
@@ -990,6 +1091,8 @@ async function sendMessage() {
         use_rag: state.params.useRag,
         web_mode: state.params.webMode,
         enable_tools: state.params.enableTools,
+        location_mode: state.params.locationMode,
+        user_location: userLocation,
         stream: true,
       }),
     });
@@ -1458,6 +1561,7 @@ updateHeaderPills();
 renderMessages();
 loadCurrentUser();
 loadCapabilities();
+loadIpLocation();
 refreshHealth();
 refreshSessions();
 setInterval(refreshHealth, 15000);
