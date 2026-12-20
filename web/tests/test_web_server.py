@@ -537,3 +537,28 @@ def test_chat_location_priority_and_ip_endpoint(
     assert forwarded_payloads[-1]["user_location"] is None
 
     clear_web_settings_cache()
+
+
+def test_static_media_embed_and_cache_busting() -> None:
+    static_dir = Path(__file__).resolve().parent.parent / "static"
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    markdown_js = (static_dir / "markdown.js").read_text(encoding="utf-8")
+    sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
+
+    # Cache-busting consistency (?v=19 & wintermute-shell-v19)
+    assert "/static/styles.css?v=19" in index_html
+    assert "/static/app.js?v=19" in index_html
+    assert "/static/markdown.js?v=19" in app_js
+    assert 'CACHE_NAME = "wintermute-shell-v19"' in sw_js
+    assert "/static/styles.css?v=19" in sw_js
+    assert "/static/app.js?v=19" in sw_js
+    assert "/static/markdown.js?v=19" in sw_js
+
+    # Media toggle and embed wiring
+    assert 'id="mediaToggle"' in index_html
+    assert "resolveMapEmbed" in markdown_js
+    assert "media-map-frame" in markdown_js
+    assert "media-origin-link" in markdown_js
+    assert "embedMedia" in app_js
+    assert "deferIframes" in app_js

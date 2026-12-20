@@ -60,7 +60,162 @@ function formatLatex(escapedExpr) {
   return s.trim();
 }
 
-function renderInline(raw) {
+function unescapeHtml(str) {
+  return String(str)
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+export function resolveMapEmbed(rawUrl) {
+  let url;
+  try {
+    url = new URL(String(rawUrl));
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    return null;
+  }
+  const host = url.hostname.toLowerCase();
+
+  if (host === "map.geo.admin.ch") {
+    let embedUrl = null;
+    if (/^#\/map(?:\?|$)/.test(url.hash)) {
+      embedUrl = `https://map.geo.admin.ch/${url.hash.replace(/^#\/map/, "#/embed")}`;
+    } else if (/^#\/embed(?:\?|$)/.test(url.hash)) {
+      embedUrl = `https://map.geo.admin.ch/${url.hash}`;
+    } else if (url.search) {
+      embedUrl = `https://map.geo.admin.ch/#/embed${url.search}`;
+    }
+    if (!embedUrl) return null;
+    return {
+      provider: "map.geo.admin.ch",
+      embedUrl,
+      originalUrl: rawUrl,
+    };
+  }
+
+  if (host === "openstreetmap.org" || host === "www.openstreetmap.org") {
+    if (url.pathname === "/export/embed.html" && url.searchParams.get("bbox")) {
+      return {
+        provider: "openstreetmap.org",
+        embedUrl: `https://www.openstreetmap.org/export/embed.html${url.search}`,
+        originalUrl: rawUrl,
+      };
+    }
+
+    let lat = NaN;
+    let lon = NaN;
+    let z = 14;
+
+    const hashMatch = url.hash.match(
+      /map=(\d+(?:\.\d+)?)\/(-?\d+(?:\.\d+)?)\/(-?\d+(?:\.\d+)?)/
+    );
+    if (hashMatch) {
+      z = Number(hashMatch[1]);
+      lat = Number(hashMatch[2]);
+      lon = Number(hashMatch[3]);
+    } else if (url.searchParams.get("zoom")) {
+      const qz = Number(url.searchParams.get("zoom"));
+      if (Number.isFinite(qz)) z = qz;
+    }
+
+    const mlat = url.searchParams.get("mlat");
+    const mlon = url.searchParams.get("mlon");
+    if (mlat !== null && mlon !== null) {
+      const pLat = Number(mlat);
+      const pLon = Number(mlon);
+      if (Number.isFinite(pLat) && Number.isFinite(pLon)) {
+        lat = pLat;
+        lon = pLon;
+      }
+    }
+
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lon) ||
+      lat < -90 ||
+      lat > 90 ||
+      lon < -180 ||
+      lon > 180
+    ) {
+      return null;
+    }
+
+    const delta = Math.max(0.002, Math.min(20, 360 / Math.pow(2, z + 2)));
+    const minLon = Math.max(-180, lon - delta);
+    const maxLon = Math.min(180, lon + delta);
+    const minLat = Math.max(-85, lat - delta * 0.65);
+    const maxLat = Math.min(85, lat + delta * 0.65);
+    const bbox = [minLon, minLat, maxLon, maxLat].map((n) => n.toFixed(5)).join(",");
+    const embedUrl = `https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${lat.toFixed(5)},${lon.toFixed(5)}`;
+
+    return {
+      provider: "openstreetmap.org",
+      embedUrl,
+      originalUrl: rawUrl,
+    };
+  }
+
+  return null;
+}
+
+function buildMapCardHtml(embed, label, { deferIframes = false } = {}) {
+  const title = (label && label.trim()) || embed.provider;
+  const escapedTitle = escapeHtml(title);
+  const escapedEmbed = escapeHtml(embed.embedUrl);
+  const escapedOriginal = escapeHtml(embed.originalUrl);
+  const escapedProvider = escapeHtml(embed.provider);
+  const frameHtml = deferIframes
+    ? `<div class="media-map-placeholder">Karte wird geladen…</div>`
+    : `<iframe class="media-map-frame" src="${escapedEmbed}" title="${escapedTitle}" loading="lazy" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin"></iframe>`;
+  return (
+    `<figure class="media-card media-map-card">` +
+    frameHtml +
+    `<figcaption class="media-caption">` +
+    `<span class="media-title">${escapedTitle}</span>` +
+    `<a class="media-origin-link" href="${escapedOriginal}" target="_blank" rel="noopener noreferrer">Auf ${escapedProvider} öffnen ↗</a>` +
+    `</figcaption>` +
+    `</figure>`
+  );
+}
+
+function buildImageCardHtml(rawUrl, alt) {
+  let url;
+  try {
+    url = new URL(String(rawUrl));
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:") {
+    return null;
+  }
+  const cleanAlt = (alt || "").trim();
+  const escapedUrl = escapeHtml(url.toString());
+  const escapedAlt = escapeHtml(cleanAlt);
+  const escapedTitle = escapeHtml(cleanAlt || url.hostname);
+  return (
+    `<figure class="media-card media-image-card">` +
+    `<a class="media-image-link" href="${escapedUrl}" target="_blank" rel="noopener noreferrer" title="Originalbild in neuem Tab öffnen">` +
+    `<img class="media-image" src="${escapedUrl}" alt="${escapedAlt}" loading="lazy" referrerpolicy="no-referrer">` +
+    `</a>` +
+    `<figcaption class="media-caption">` +
+    `<span class="media-title">${escapedTitle}</span>` +
+    `<a class="media-origin-link" href="${escapedUrl}" target="_blank" rel="noopener noreferrer">Original öffnen ↗</a>` +
+    `</figcaption>` +
+    `</figure>`
+  );
+}
+
+function renderInline(raw, opts = {}) {
+  const embedMedia = opts.embedMedia !== false;
+  const deferIframes = Boolean(opts.deferIframes);
+  const mediaCards = Array.isArray(opts.mediaCards) ? opts.mediaCards : null;
+  const seenEmbedUrls = opts.seenEmbedUrls || new Set();
+
   const tokens = [];
   const stash = (html) => {
     const idx = tokens.length;
@@ -86,11 +241,43 @@ function renderInline(raw) {
     );
   });
 
+  // Markdown images ![alt](https://...) BEFORE links
+  text = text.replace(
+    /!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g,
+    (_m, escapedAlt, escapedUrl) => {
+      const rawUrl = unescapeHtml(escapedUrl);
+      const rawAlt = unescapeHtml(escapedAlt);
+      if (embedMedia && mediaCards) {
+        const cardHtml = buildImageCardHtml(rawUrl, rawAlt);
+        if (cardHtml) {
+          mediaCards.push(cardHtml);
+          return "";
+        }
+      }
+      const label = escapedAlt || escapedUrl;
+      return stash(
+        `<a href="${escapeHtml(rawUrl)}" target="_blank" rel="noopener noreferrer">${label} ↗</a>`
+      );
+    }
+  );
+
   // Safe links [label](https://...)
   text = text.replace(
     /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-    (_m, label, url) =>
-      `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`
+    (_m, label, escapedUrl) => {
+      const rawUrl = unescapeHtml(escapedUrl);
+      const rawLabel = unescapeHtml(label);
+      if (embedMedia && mediaCards) {
+        const embed = resolveMapEmbed(rawUrl);
+        if (embed && !seenEmbedUrls.has(embed.embedUrl)) {
+          seenEmbedUrls.add(embed.embedUrl);
+          mediaCards.push(buildMapCardHtml(embed, rawLabel, { deferIframes }));
+        }
+      }
+      return stash(
+        `<a href="${escapeHtml(rawUrl)}" target="_blank" rel="noopener noreferrer">${label}</a>`
+      );
+    }
   );
 
   // Bold, italic, strikethrough
@@ -115,8 +302,14 @@ function splitTableRow(line) {
     .map((cell) => cell.trim());
 }
 
-export function renderMarkdown(markdown) {
+export function renderMarkdown(markdown, options = {}) {
   if (!markdown) return "";
+  const embedMedia = options.embedMedia !== false;
+  const deferIframes = Boolean(options.deferIframes);
+  const seenEmbedUrls = options.seenEmbedUrls || new Set();
+  const renderInlineWithMedia = (text, mediaCards) =>
+    renderInline(text, { embedMedia, deferIframes, mediaCards, seenEmbedUrls });
+
   const lines = String(markdown).replace(/\r\n/g, "\n").split("\n");
   const out = [];
   let i = 0;
@@ -175,7 +368,7 @@ export function renderMarkdown(markdown) {
     const headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
     if (headingMatch) {
       const level = headingMatch[1].length;
-      out.push(`<h${level}>${renderInline(headingMatch[2])}</h${level}>`);
+      out.push(`<h${level}>${renderInline(headingMatch[2], { embedMedia, deferIframes })}</h${level}>`);
       i++;
       continue;
     }
@@ -194,7 +387,13 @@ export function renderMarkdown(markdown) {
         quoteLines.push(lines[i].replace(/^\s*>\s?/, ""));
         i++;
       }
-      out.push(`<blockquote>${renderMarkdown(quoteLines.join("\n"))}</blockquote>`);
+      out.push(
+        `<blockquote>${renderMarkdown(quoteLines.join("\n"), {
+          embedMedia,
+          deferIframes,
+          seenEmbedUrls,
+        })}</blockquote>`
+      );
       continue;
     }
 
@@ -212,13 +411,13 @@ export function renderMarkdown(markdown) {
         i++;
       }
       const thead = `<thead><tr>${headers
-        .map((h) => `<th>${renderInline(h)}</th>`)
+        .map((h) => `<th>${renderInline(h, { embedMedia, deferIframes })}</th>`)
         .join("")}</tr></thead>`;
       const tbody = `<tbody>${rows
         .map(
           (r) =>
             `<tr>${headers
-              .map((_, idx) => `<td>${renderInline(r[idx] || "")}</td>`)
+              .map((_, idx) => `<td>${renderInline(r[idx] || "", { embedMedia, deferIframes })}</td>`)
               .join("")}</tr>`
         )
         .join("")}</tbody>`;
@@ -229,22 +428,26 @@ export function renderMarkdown(markdown) {
     // Unordered list
     if (/^\s*[-*+]\s+/.test(line)) {
       const items = [];
+      const mediaCards = [];
       while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
-        items.push(`<li>${renderInline(lines[i].replace(/^\s*[-*+]\s+/, ""))}</li>`);
+        items.push(`<li>${renderInlineWithMedia(lines[i].replace(/^\s*[-*+]\s+/, ""), mediaCards)}</li>`);
         i++;
       }
       out.push(`<ul>${items.join("")}</ul>`);
+      if (mediaCards.length) out.push(mediaCards.join("\n"));
       continue;
     }
 
     // Ordered list
     if (/^\s*\d+\.\s+/.test(line)) {
       const items = [];
+      const mediaCards = [];
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        items.push(`<li>${renderInline(lines[i].replace(/^\s*\d+\.\s+/, ""))}</li>`);
+        items.push(`<li>${renderInlineWithMedia(lines[i].replace(/^\s*\d+\.\s+/, ""), mediaCards)}</li>`);
         i++;
       }
       out.push(`<ol>${items.join("")}</ol>`);
+      if (mediaCards.length) out.push(mediaCards.join("\n"));
       continue;
     }
 
@@ -268,7 +471,14 @@ export function renderMarkdown(markdown) {
       paraLines.push(lines[i]);
       i++;
     }
-    out.push(`<p>${renderInline(paraLines.join(" "))}</p>`);
+    const mediaCards = [];
+    const rendered = renderInlineWithMedia(paraLines.join(" "), mediaCards).trim();
+    if (rendered) {
+      out.push(`<p>${rendered}</p>`);
+    }
+    if (mediaCards.length) {
+      out.push(mediaCards.join("\n"));
+    }
   }
 
   return out.join("\n");
