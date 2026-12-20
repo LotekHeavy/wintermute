@@ -193,7 +193,7 @@ async def test_prepare_turn_injects_live_runtime_datetime(tmp_path: Path) -> Non
     )
     sys_msg = prepared.messages[0]["content"]
     assert "[Runtime Context] Local date/time:" in sys_msg
-    assert "Zumikon / Zürich, Switzerland" in sys_msg
+    assert "User location: not automatically detected" in sys_msg
 
 
 def test_rss_feed_manager_and_xml_parser(tmp_path: Path) -> None:

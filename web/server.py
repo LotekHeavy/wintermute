@@ -24,6 +24,7 @@ from auth import (
     verify_csrf_origin,
 )
 from config import WebSettings, get_web_settings
+from geoip import GeoIPResolver
 from users_db import UserRecord, UserRole, UserStore
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -60,6 +61,61 @@ def _get_user_store(settings: WebSettings) -> UserStore:
         settings.web_auth_username,
         settings.web_auth_password_hash,
     )
+
+
+@lru_cache(maxsize=4)
+def _cached_geoip_resolver(db_path: str) -> GeoIPResolver:
+    return GeoIPResolver(db_path)
+
+
+def _get_geoip_resolver(request: Request, settings: WebSettings) -> GeoIPResolver:
+    override: GeoIPResolver | None = getattr(request.app.state, "geoip_resolver", None)
+    if override is not None:
+        return override
+    return _cached_geoip_resolver(settings.web_geoip_db_path)
+
+
+def _normalize_browser_gps(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        lat = float(raw["latitude"])
+        lon = float(raw["longitude"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        return None
+
+    loc: dict[str, Any] = {
+        "source": "browser_gps",
+        "latitude": lat,
+        "longitude": lon,
+    }
+    raw_acc = raw.get("accuracy_m")
+    if raw_acc is not None:
+        try:
+            acc = float(raw_acc)
+            if acc >= 0.0:
+                loc["accuracy_m"] = acc
+        except (TypeError, ValueError):
+            pass
+    for key in ("label", "city", "region", "country", "country_code", "postal_code", "timezone"):
+        val = raw.get(key)
+        if isinstance(val, str) and val.strip():
+            loc[key] = val.strip()[:120]
+    return loc
+
+
+def _resolve_request_location(
+    request: Request, body: dict[str, Any], settings: WebSettings
+) -> dict[str, Any] | None:
+    location_mode = str(body.pop("location_mode", "auto") or "auto").strip().lower()
+    if location_mode == "off":
+        return None
+    gps_loc = _normalize_browser_gps(body.get("user_location"))
+    if gps_loc is not None:
+        return gps_loc
+    return _get_geoip_resolver(request, settings).lookup_request(request)
 
 
 def _default_http_client(
@@ -424,6 +480,14 @@ async def api_capabilities(
     return await _proxy_json(request, "GET", "/api/capabilities", user)
 
 
+@app.get("/api/location/ip")
+async def api_location_ip(
+    request: Request, _: UserRecord = Depends(_require_auth)
+) -> dict[str, Any]:
+    settings = get_web_settings()
+    return {"location": _get_geoip_resolver(request, settings).lookup_request(request)}
+
+
 @app.get("/api/models")
 async def api_models(
     request: Request, user: UserRecord = Depends(_require_auth)
@@ -552,6 +616,7 @@ async def api_chat(
     if isinstance(body, dict):
         # Always enforce the authenticated user's stored custom prompt server-side
         body["user_prompt"] = user.custom_prompt or None
+        body["user_location"] = _resolve_request_location(request, body, settings)
     stream_mode = bool(body.get("stream", True))
 
     if not stream_mode:

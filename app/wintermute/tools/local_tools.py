@@ -240,33 +240,49 @@ _WMO_CODES: dict[int, str] = {
 }
 
 
-async def fetch_weather(location: str = "Zumikon, Switzerland") -> dict[str, Any]:
+async def fetch_weather(
+    location: str = "",
+    latitude: float | None = None,
+    longitude: float | None = None,
+) -> dict[str, Any]:
     """Fetch current weather and 3-day forecast via Open-Meteo (no API key required)."""
-    query = location.strip() or "Zumikon"
+    query = location.strip()
+    has_coords = latitude is not None and longitude is not None
+    if not has_coords and not query:
+        return {
+            "ok": False,
+            "error": "Please provide a location name or latitude/longitude.",
+        }
+
     async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-        geo_resp = await client.get(
-            "https://geocoding-api.open-meteo.com/v1/search",
-            params={"name": query, "count": 1, "language": "de", "format": "json"},
-        )
-        geo_resp.raise_for_status()
-        geo_data = geo_resp.json()
-        results = geo_data.get("results") or []
-        if not results and "," in query:
-            # Retry with city name only (e.g. "Zumikon, Switzerland" -> "Zumikon")
-            city_only = query.split(",", 1)[0].strip()
+        if has_coords:
+            lat = float(latitude)  # type: ignore[arg-type]
+            lon = float(longitude)  # type: ignore[arg-type]
+            resolved_name = query or f"{lat:.4f}, {lon:.4f}"
+        else:
             geo_resp = await client.get(
                 "https://geocoding-api.open-meteo.com/v1/search",
-                params={"name": city_only, "count": 1, "language": "de", "format": "json"},
+                params={"name": query, "count": 1, "language": "de", "format": "json"},
             )
             geo_resp.raise_for_status()
-            results = geo_resp.json().get("results") or []
-        if not results:
-            return {"ok": False, "error": f"Location not found: {location}"}
+            geo_data = geo_resp.json()
+            results = geo_data.get("results") or []
+            if not results and "," in query:
+                # Retry with city name only (e.g. "Zumikon, Switzerland" -> "Zumikon")
+                city_only = query.split(",", 1)[0].strip()
+                geo_resp = await client.get(
+                    "https://geocoding-api.open-meteo.com/v1/search",
+                    params={"name": city_only, "count": 1, "language": "de", "format": "json"},
+                )
+                geo_resp.raise_for_status()
+                results = geo_resp.json().get("results") or []
+            if not results:
+                return {"ok": False, "error": f"Location not found: {location}"}
 
-        place = results[0]
-        lat = place["latitude"]
-        lon = place["longitude"]
-        resolved_name = f"{place.get('name', query)}, {place.get('country_code', '')}".strip(", ")
+            place = results[0]
+            lat = place["latitude"]
+            lon = place["longitude"]
+            resolved_name = f"{place.get('name', query)}, {place.get('country_code', '')}".strip(", ")
 
         wx_resp = await client.get(
             "https://api.open-meteo.com/v1/forecast",
@@ -450,14 +466,24 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "get_weather",
-                    "description": "Get live current weather and 3-day forecast for a location (default: Zumikon, Switzerland).",
+                    "description": (
+                        "Get live current weather and 3-day forecast for a location or coordinates. "
+                        "Use the user's runtime location if no specific place was requested."
+                    ),
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "location": {
                                 "type": "string",
-                                "default": "Zumikon, Switzerland",
-                                "description": "City or place name",
+                                "description": "City or place name (optional if latitude/longitude provided)",
+                            },
+                            "latitude": {
+                                "type": "number",
+                                "description": "Optional WGS84 latitude (skips geocoding when paired with longitude)",
+                            },
+                            "longitude": {
+                                "type": "number",
+                                "description": "Optional WGS84 longitude (skips geocoding when paired with latitude)",
                             },
                         },
                         "required": [],
@@ -871,8 +897,14 @@ class ToolRegistry:
                 )
 
             if name == "get_weather":
-                loc = str(arguments.get("location") or "Zumikon, Switzerland")
-                return json.dumps(await fetch_weather(loc))
+                loc = str(arguments.get("location") or "")
+                raw_lat = arguments.get("latitude")
+                raw_lon = arguments.get("longitude")
+                lat_val = float(raw_lat) if raw_lat is not None else None
+                lon_val = float(raw_lon) if raw_lon is not None else None
+                return json.dumps(
+                    await fetch_weather(loc, latitude=lat_val, longitude=lon_val)
+                )
 
             if name == "swiss_transport":
                 res = await query_swiss_transport(

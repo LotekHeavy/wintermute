@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from wintermute.client import LLMServerUnavailableError
 from wintermute.config import get_settings
 from wintermute.core import AgentTurnResult, ToolEvent, WintermuteCore
+from wintermute.location import UserLocation
 from wintermute.models import ModelSwitchInProgressError
 from wintermute.rag.memory import DEFAULT_MEMORY_OWNER, normalize_owner
 from wintermute.router import ForceMode, WebMode
@@ -239,6 +240,7 @@ class RemoteChatRequest(BaseModel):
     session_id: str | None = None
     save_session: bool = False
     user_prompt: str | None = Field(default=None, max_length=4000)
+    user_location: UserLocation | None = None
     stream: bool = True
 
 
@@ -387,6 +389,7 @@ async def api_chat(
                 use_memory=body.use_memory,
                 memory_owner=memory_owner,
                 session_id=body.session_id,
+                user_location=body.user_location,
             )
             effective_temp = (
                 body.temperature
@@ -481,6 +484,7 @@ async def api_chat(
                     use_memory=body.use_memory,
                     memory_owner=memory_owner,
                     session_id=body.session_id,
+                    user_location=body.user_location,
                 )
                 effective_temp = (
                     body.temperature

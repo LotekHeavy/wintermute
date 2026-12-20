@@ -412,3 +412,128 @@ def test_memory_bff_proxy_routes_and_auth(
     assert r_del.json()["deleted"] == 2
 
     clear_web_settings_cache()
+
+
+def test_geoip_extract_client_ip_filters_private_and_reads_xff() -> None:
+    from starlette.requests import Request
+    from geoip import extract_client_ip
+
+    def _make_req(headers: list[tuple[bytes, bytes]], client_host: str = "127.0.0.1") -> Request:
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": headers,
+            "client": (client_host, 12345),
+        }
+        return Request(scope)
+
+    # Loopback / private IPs ignored
+    assert extract_client_ip(_make_req([], "127.0.0.1")) is None
+    assert extract_client_ip(_make_req([(b"x-forwarded-for", b"10.0.0.5, 192.168.1.2")])) is None
+
+    # First global IP from X-Forwarded-For chain is selected
+    req = _make_req([(b"x-forwarded-for", b"10.0.0.5, 84.75.12.34, 172.18.0.1")])
+    assert extract_client_ip(req) == "84.75.12.34"
+
+
+def test_chat_location_priority_and_ip_endpoint(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from geoip import GeoIPResolver
+
+    _configure_web_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("WEB_GEOIP_DB_PATH", str(tmp_path / "missing.mmdb"))
+    clear_web_settings_cache()
+    server._cached_geoip_resolver.cache_clear()
+
+    class _StubGeoIPResolver(GeoIPResolver):
+        def __init__(self) -> None:
+            super().__init__(tmp_path / "missing.mmdb")
+
+        def lookup_request(self, request):
+            xff = request.headers.get("x-forwarded-for", "")
+            if "84.75.12.34" in xff:
+                return {
+                    "source": "ip_geoip",
+                    "label": "Zürich, Switzerland",
+                    "city": "Zürich",
+                    "country": "Switzerland",
+                    "country_code": "CH",
+                    "latitude": 47.3769,
+                    "longitude": 8.5417,
+                }
+            return None
+
+    server.app.state.geoip_resolver = _StubGeoIPResolver()
+    forwarded_payloads: list[dict] = []
+
+    def _chat_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/api/chat":
+            forwarded_payloads.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(200, json={"reply": "ok"})
+        return httpx.Response(404)
+
+    _install_mock_transport(monkeypatch, _chat_handler)
+    client = TestClient(server.app)
+
+    # Unauthenticated /api/location/ip rejected
+    assert client.get("/api/location/ip").status_code == 401
+
+    assert client.post("/auth/login", json={"username": "marcel", "password": _TEST_PASS}).status_code == 200
+
+    # Authenticated /api/location/ip returns stubbed IP location
+    ip_res = client.get("/api/location/ip", headers={"X-Forwarded-For": "84.75.12.34"})
+    assert ip_res.status_code == 200
+    assert ip_res.json()["location"]["city"] == "Zürich"
+
+    # 1. Auto mode falls back to IP GeoIP
+    r1 = client.post(
+        "/api/chat",
+        headers={"X-Forwarded-For": "84.75.12.34"},
+        json={"messages": [{"role": "user", "content": "Wetter?"}], "stream": False},
+    )
+    assert r1.status_code == 200
+    assert forwarded_payloads[-1]["user_location"]["source"] == "ip_geoip"
+    assert forwarded_payloads[-1]["user_location"]["city"] == "Zürich"
+    assert "location_mode" not in forwarded_payloads[-1]
+
+    # 2. Browser GPS overrides IP GeoIP
+    r2 = client.post(
+        "/api/chat",
+        headers={"X-Forwarded-For": "84.75.12.34"},
+        json={
+            "messages": [{"role": "user", "content": "Wetter?"}],
+            "location_mode": "gps",
+            "user_location": {"latitude": 46.948, "longitude": 7.4474, "accuracy_m": 15.0},
+            "stream": False,
+        },
+    )
+    assert r2.status_code == 200
+    assert forwarded_payloads[-1]["user_location"]["source"] == "browser_gps"
+    assert forwarded_payloads[-1]["user_location"]["latitude"] == 46.948
+
+    # 3. location_mode="off" suppresses both GPS and IP lookup
+    r3 = client.post(
+        "/api/chat",
+        headers={"X-Forwarded-For": "84.75.12.34"},
+        json={
+            "messages": [{"role": "user", "content": "Wetter?"}],
+            "location_mode": "off",
+            "stream": False,
+        },
+    )
+    assert r3.status_code == 200
+    assert forwarded_payloads[-1]["user_location"] is None
+
+    # 4. Missing MMDB file degrades gracefully to None
+    del server.app.state.geoip_resolver
+    r4 = client.post(
+        "/api/chat",
+        headers={"X-Forwarded-For": "84.75.12.34"},
+        json={"messages": [{"role": "user", "content": "Wetter?"}], "stream": False},
+    )
+    assert r4.status_code == 200
+    assert forwarded_payloads[-1]["user_location"] is None
+
+    clear_web_settings_cache()

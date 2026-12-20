@@ -17,6 +17,11 @@ from wintermute.client import (
     WintermuteLLMClient,
 )
 from wintermute.config import Settings, get_settings
+from wintermute.location import (
+    UserLocation,
+    enrich_user_location,
+    format_location_context,
+)
 from wintermute.mcp_ext_client import ExternalMCPManager
 from wintermute.models import ModelInfo, ModelManager, ModelSwitchInProgressError
 from wintermute.rag.db import (
@@ -330,6 +335,7 @@ class WintermuteCore:
         tools_enabled: bool = False,
         use_memory: bool | None = None,
         memory_owner: str = DEFAULT_MEMORY_OWNER,
+        user_location: UserLocation | None = None,
     ) -> PreparedTurn:
         """Sanitize history, route fast/think, and optionally inject RAG/Web/Memory context."""
         sanitized = sanitize_messages(messages)
@@ -378,11 +384,17 @@ class WintermuteCore:
             if web_block:
                 context_blocks.append(web_block)
 
+        resolved_location = await enrich_user_location(
+            user_location,
+            user_agent=self.settings.yaml_config.web.user_agent,
+        )
+        location_line = format_location_context(resolved_location)
+
         now_local = datetime.now().astimezone()
         tz_label = now_local.tzname() or "CET"
         runtime_line = (
             f"[Runtime Context] Local date/time: {now_local.strftime('%A, %d.%m.%Y %H:%M')} ({tz_label}). "
-            "Default location: Zumikon / Zürich, Switzerland.\n"
+            f"{location_line}\n"
             "[Tool Routing] Choose and combine relevant tools automatically without waiting for the user to name them. "
             "You may call multiple tools in parallel in a single turn when a question spans multiple domains (e.g. weather + SBB transport). "
             "Prefer specialized tools over generic web_search: swiss_transport (SBB/ÖV), "
@@ -484,6 +496,7 @@ class WintermuteCore:
         extra_skills: list[str] | None = None,
         use_memory: bool | None = None,
         memory_owner: str = DEFAULT_MEMORY_OWNER,
+        user_location: UserLocation | None = None,
     ) -> tuple[PreparedTurn, AsyncIterator[ChatChunk]]:
         """Prepare turn and return (PreparedTurn, async chunk stream)."""
         prepared = await self.prepare_turn(
@@ -496,6 +509,7 @@ class WintermuteCore:
             extra_skills=extra_skills,
             use_memory=use_memory,
             memory_owner=memory_owner,
+            user_location=user_location,
         )
         stream = self.llm.stream_chat(
             messages=prepared.messages,
@@ -530,6 +544,7 @@ class WintermuteCore:
             rag_top_k=rag_top_k,
             use_memory=use_memory,
             memory_owner=memory_owner,
+            user_location=user_location,
         )
         content, reasoning, stats = await self.llm.chat(
             messages=prepared.messages,
@@ -882,6 +897,7 @@ class WintermuteCore:
         memory_owner: str = DEFAULT_MEMORY_OWNER,
         session_id: str | None = None,
         auto_extract_memory: bool = True,
+        user_location: UserLocation | None = None,
     ) -> AgentTurnResult:
         """Run a streaming, LLM-agnostic OpenAI tool-calling turn with plain-chat fallback."""
         agent_cfg = self.settings.yaml_config.agent
@@ -903,6 +919,7 @@ class WintermuteCore:
             tools_enabled=tools_enabled,
             use_memory=memory_on,
             memory_owner=memory_owner,
+            user_location=user_location,
         )
 
         def _finalize(res: AgentTurnResult) -> AgentTurnResult:

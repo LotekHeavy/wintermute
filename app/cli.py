@@ -25,6 +25,7 @@ from rich.text import Text
 from wintermute.client import LLMServerUnavailableError, StreamStats
 from wintermute.core import PreparedTurn, ToolEvent, WintermuteCore
 from wintermute.jobs import BackgroundJob, BackgroundJobManager
+from wintermute.location import UserLocation
 from wintermute.rag.db import get_db_stats
 from wintermute.router import ForceMode, WebMode
 from wintermute.sessions import SessionSummary, format_display_datetime
@@ -244,6 +245,7 @@ def _print_help() -> None:
     table.add_row("/rag", "Toggle local Hybrid RAG injection")
     table.add_row("/memory [on|off|list|add|pin|unpin|delete|prune|clear]", "Manage automatic chat memory (default: ON)")
     table.add_row("/web [on|off|auto]", "Set or cycle Web Search mode (default: auto)")
+    table.add_row("/location [place|clear]", "Show, set, or clear session location override")
     table.add_row("/web-login <url>", "Open local browser to sign into a site (saves session)")
     table.add_row("/save-rag [-b] [--depth 1] <url|1>", "Save URL(s) or crawl depth 1 into RAG (-b=browser)")
     table.add_row("/ingest-url [--ext .tar.gz] <url>", "Download files/archives from URL, extract & index into RAG")
@@ -296,6 +298,7 @@ async def _run_streaming_turn(
     show_think: bool = False,
     extra_skills: list[str] | None = None,
     use_memory: bool | None = None,
+    user_location: UserLocation | None = None,
 ) -> tuple[str, StreamStats | None, PreparedTurn]:
     prepared, stream = await core.stream_chat(
         messages=messages,
@@ -306,6 +309,7 @@ async def _run_streaming_turn(
         temperature=temperature,
         extra_skills=extra_skills,
         use_memory=use_memory,
+        user_location=user_location,
     )
     eff_temp = temperature if temperature is not None else prepared.decision.temperature
     console.print(
@@ -373,6 +377,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
     tools_enabled = core.settings.yaml_config.agent.enable_tools
     show_think = False
     temp_override: float | None = None
+    session_location: UserLocation | None = None
     last_web_results: list[WebSearchResult] = []
     last_reply = ""
     pending_files: list[str] = []
@@ -723,6 +728,19 @@ async def _chat_loop(core: WintermuteCore) -> None:
                     cycle: dict[WebMode, WebMode] = {"off": "auto", "auto": "on", "on": "off"}
                     web_mode = cycle[web_mode]
                 console.print(f"[green]Web Search mode: {web_mode.upper()}[/green]")
+                continue
+            if cmd == "/location":
+                if not arg:
+                    if session_location is None:
+                        console.print("[dim]Location: Fallback (Systemprompt)[/dim]")
+                    else:
+                        console.print(f"[green]Location: {session_location.display_name()} (manual)[/green]")
+                elif arg.lower() in ("clear", "off", "reset"):
+                    session_location = None
+                    console.print("[yellow]Location override cleared (using Systemprompt fallback).[/yellow]")
+                else:
+                    session_location = UserLocation(source="manual", label=arg)
+                    console.print(f"[green]Location set to: {session_location.display_name()}[/green]")
                 continue
             if cmd == "/clear":
                 history.clear()
@@ -1493,6 +1511,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
                             extra_skills=one_shot_skills or None,
                             use_memory=use_memory,
                             session_id=current_session_id,
+                            user_location=session_location,
                         )
                     except (asyncio.CancelledError, KeyboardInterrupt):
                         console.print("\n[yellow]Stream cancelled by user (Ctrl+C).[/yellow]")
@@ -1541,6 +1560,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
                     show_think=show_think,
                     extra_skills=one_shot_skills or None,
                     use_memory=use_memory,
+                    user_location=session_location,
                 )
                 if prepared.web_results:
                     last_web_results = prepared.web_results
