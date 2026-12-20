@@ -1,4 +1,4 @@
-import { escapeHtml, renderMarkdown } from "/static/markdown.js?v=18";
+import { escapeHtml, renderMarkdown } from "/static/markdown.js?v=19";
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -35,6 +35,7 @@ const state = {
     webMode: "auto",
     enableTools: true,
     locationMode: localStorage.getItem("wintermute_location_mode") || "auto",
+    embedMedia: localStorage.getItem("wintermute_embed_media") !== "0",
     verbose: localStorage.getItem("wintermute_verbose") === "1",
   },
 };
@@ -109,6 +110,7 @@ const el = {
   webModeSelect: document.getElementById("webModeSelect"),
   toolsToggle: document.getElementById("toolsToggle"),
   locationToggle: document.getElementById("locationToggle"),
+  mediaToggle: document.getElementById("mediaToggle"),
   verboseToggle: document.getElementById("verboseToggle"),
   memoryModal: document.getElementById("memoryModal"),
   closeMemoryModal: document.getElementById("closeMemoryModal"),
@@ -257,6 +259,7 @@ function updateHeaderPills() {
     p.useRag ||
     !p.enableTools ||
     p.maxTokens !== (state.capabilities?.defaults?.max_tokens || 4096) ||
+    !p.embedMedia ||
     p.verbose;
   el.advancedActiveDot.hidden = !hasCustom;
 }
@@ -443,7 +446,10 @@ function buildAssistantRowInnerHtml(msg, { thinkingOpen = true } = {}) {
   const statusHtml = msg.status
     ? `<div class="status-banner">${escapeHtml(msg.status)}</div>`
     : "";
-  const bodyHtml = `<div class="markdown-body">${renderMarkdown(msg.content || (msg._pending ? "..." : ""))}</div>`;
+  const bodyHtml = `<div class="markdown-body">${renderMarkdown(msg.content || (msg._pending ? "..." : ""), {
+    embedMedia: state.params.embedMedia,
+    deferIframes: Boolean(msg._pending),
+  })}</div>`;
   const toolBadges = [];
   const sourceChips = [];
   const toolDetails = [];
@@ -580,6 +586,18 @@ el.messagesInner.addEventListener("click", async (e) => {
     btn.textContent = prev;
   }, 1500);
 });
+
+el.messagesInner.addEventListener(
+  "error",
+  (e) => {
+    const img = e.target;
+    if (img && img.tagName === "IMG" && img.classList.contains("media-image")) {
+      const card = img.closest(".media-image-card");
+      if (card) card.classList.add("media-image-failed");
+    }
+  },
+  true
+);
 
 async function refreshSessions() {
   try {
@@ -855,6 +873,15 @@ el.verboseToggle.addEventListener("click", () => {
   updateHeaderPills();
   renderMessages({ scroll: false });
 });
+if (el.mediaToggle) {
+  el.mediaToggle.addEventListener("click", () => {
+    state.params.embedMedia = !state.params.embedMedia;
+    localStorage.setItem("wintermute_embed_media", state.params.embedMedia ? "1" : "0");
+    syncMediaButton();
+    updateHeaderPills();
+    renderMessages({ scroll: false });
+  });
+}
 
 const GPS_CACHE_TTL_MS = 10 * 60 * 1000;
 
@@ -957,8 +984,14 @@ function syncVerboseButton() {
   el.verboseToggle.classList.toggle("active", state.params.verbose);
   el.verboseToggle.textContent = `Verbose: ${state.params.verbose ? "Ein" : "Aus"}`;
 }
+function syncMediaButton() {
+  if (!el.mediaToggle) return;
+  el.mediaToggle.classList.toggle("active", state.params.embedMedia);
+  el.mediaToggle.textContent = `Medien: ${state.params.embedMedia ? "Ein" : "Aus"}`;
+}
 syncMemoryButton();
 syncVerboseButton();
+syncMediaButton();
 syncLocationButton();
 
 function autoResizeInput() {
