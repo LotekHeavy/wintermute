@@ -108,6 +108,23 @@ rss:
   limit_per_feed: 30
   keep_days: 30
 
+memory:
+  enabled: true
+  auto_extract: true
+  top_k: 5
+  max_context_chars: 1600
+  min_score: 0.28
+  similarity_weight: 0.65
+  recency_weight: 0.20
+  importance_weight: 0.15
+  recency_half_life_days: 45.0
+  dedup_similarity_threshold: 0.90
+  min_user_chars: 20
+  max_memories_per_user: 500
+  ttl_days: 90
+  prune_interval_hours: 24
+  extraction_max_tokens: 300
+
 mcp_servers:
   - name: opencaselaw
     url: https://mcp.opencaselaw.ch

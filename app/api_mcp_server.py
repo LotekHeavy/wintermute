@@ -21,6 +21,7 @@ from wintermute.client import LLMServerUnavailableError
 from wintermute.config import get_settings
 from wintermute.core import AgentTurnResult, ToolEvent, WintermuteCore
 from wintermute.models import ModelSwitchInProgressError
+from wintermute.rag.memory import DEFAULT_MEMORY_OWNER, normalize_owner
 from wintermute.router import ForceMode, WebMode
 from wintermute.sessions import SessionManager
 from wintermute.tools.local_tools import ToolRegistry
@@ -148,20 +149,47 @@ async def _rss_auto_sync_loop(initial_delay_seconds: float = 15.0) -> None:
         await asyncio.sleep(interval_min * 60)
 
 
+async def _memory_prune_loop(initial_delay_seconds: float = 30.0) -> None:
+    """Periodically prune stale or excess per-user memories."""
+    await asyncio.sleep(initial_delay_seconds)
+    while True:
+        interval_hours = 24
+        try:
+            core = WintermuteCore()
+            interval_hours = max(1, core.settings.yaml_config.memory.prune_interval_hours)
+            rep = await asyncio.to_thread(core.prune_memories)
+            if rep.ttl_deleted or rep.cap_deleted:
+                ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                print(
+                    f"[{ts}] [Memory Prune] ttl_deleted={rep.ttl_deleted}, "
+                    f"cap_deleted={rep.cap_deleted}, remaining={rep.remaining}",
+                    flush=True,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            print(f"[{ts}] [Memory Prune] error={type(exc).__name__}: {exc}", flush=True)
+        await asyncio.sleep(interval_hours * 3600)
+
+
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     sync_task: asyncio.Task[None] | None = None
+    prune_task: asyncio.Task[None] | None = None
     async with mcp.session_manager.run():
         if settings.yaml_config.rss.auto_sync_enabled:
             sync_task = asyncio.create_task(_rss_auto_sync_loop())
+        prune_task = asyncio.create_task(_memory_prune_loop())
         try:
             yield
         finally:
-            if sync_task is not None:
-                sync_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await sync_task
+            for bg_task in (sync_task, prune_task):
+                if bg_task is not None:
+                    bg_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await bg_task
 
 
 app = FastAPI(
@@ -202,6 +230,7 @@ class RemoteChatRequest(BaseModel):
     messages: list[dict[str, Any]]
     mode: ForceMode = "auto"
     use_rag: bool = False
+    use_memory: bool | None = None
     use_web: bool = False
     web_mode: WebMode | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
@@ -240,6 +269,20 @@ class StoreWebRequest(BaseModel):
 
 class ModelSwitchRequest(BaseModel):
     model: str = Field(..., min_length=1, max_length=255)
+
+
+class MemoryCreateRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=600)
+    category: str = Field(default="fact", max_length=32)
+    importance: int = Field(default=3, ge=1, le=5)
+    pinned: bool = False
+
+
+class MemoryUpdateRequest(BaseModel):
+    content: str | None = Field(default=None, min_length=1, max_length=600)
+    category: str | None = Field(default=None, max_length=32)
+    importance: int | None = Field(default=None, ge=1, le=5)
+    pinned: bool | None = None
 
 
 @app.get("/health", dependencies=[Depends(_verify_bearer)])
@@ -296,6 +339,21 @@ def _resolve_user_context(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _resolve_memory_owner(
+    x_wintermute_user: str | None,
+    x_wintermute_role: str | None,
+) -> str:
+    role = (x_wintermute_role or "admin").strip().lower()
+    is_admin = role == "admin"
+    user = (x_wintermute_user or "").strip()
+    if is_admin or not user:
+        return DEFAULT_MEMORY_OWNER
+    try:
+        return normalize_owner(user)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/chat", dependencies=[Depends(_verify_bearer)])
 async def api_chat(
     body: RemoteChatRequest,
@@ -307,6 +365,7 @@ async def api_chat(
     sess_mgr, is_admin = _resolve_user_context(
         core, x_wintermute_user, x_wintermute_role
     )
+    memory_owner = _resolve_memory_owner(x_wintermute_user, x_wintermute_role)
     resolved_web_mode: WebMode = (
         body.web_mode if body.web_mode is not None else ("on" if body.use_web else "off")
     )
@@ -325,6 +384,9 @@ async def api_chat(
                 enable_tools=body.enable_tools,
                 user_prompt=body.user_prompt,
                 is_admin=is_admin,
+                use_memory=body.use_memory,
+                memory_owner=memory_owner,
+                session_id=body.session_id,
             )
             effective_temp = (
                 body.temperature
@@ -416,6 +478,9 @@ async def api_chat(
                     on_reasoning_delta=_on_reasoning_delta,
                     user_prompt=body.user_prompt,
                     is_admin=is_admin,
+                    use_memory=body.use_memory,
+                    memory_owner=memory_owner,
+                    session_id=body.session_id,
                 )
                 effective_temp = (
                     body.temperature
@@ -522,6 +587,7 @@ async def api_capabilities() -> dict[str, Any]:
             "think_temperature": cfg.router.think_temperature,
             "max_tokens": cfg.llm.max_tokens,
             "enable_tools": cfg.agent.enable_tools,
+            "use_memory": cfg.memory.enabled,
         },
         "modes": ["auto", "fast", "think"],
         "web_modes": ["off", "auto", "on"],
@@ -739,6 +805,103 @@ async def api_rag_store_web(body: StoreWebRequest) -> dict[str, Any]:
         "chunks_added": res.chunks_added,
         "deduplicated": res.deduplicated,
     }
+
+
+@app.get("/api/memory", dependencies=[Depends(_verify_bearer)])
+async def api_list_memories(
+    q: str | None = None,
+    limit: int = 200,
+    x_wintermute_user: str | None = Header(default=None),
+    x_wintermute_role: str | None = Header(default=None),
+) -> dict[str, Any]:
+    core = WintermuteCore()
+    owner = _resolve_memory_owner(x_wintermute_user, x_wintermute_role)
+    items = core.list_memories(owner=owner, limit=limit, query=q)
+    return {
+        "memories": [m.to_dict() for m in items],
+        "stats": core.memory_stats(owner=owner),
+    }
+
+
+@app.post("/api/memory", dependencies=[Depends(_verify_bearer)])
+async def api_add_memory(
+    body: MemoryCreateRequest,
+    x_wintermute_user: str | None = Header(default=None),
+    x_wintermute_role: str | None = Header(default=None),
+) -> dict[str, Any]:
+    core = WintermuteCore()
+    owner = _resolve_memory_owner(x_wintermute_user, x_wintermute_role)
+    try:
+        item, dedup = core.add_memory(
+            owner=owner,
+            content=body.content,
+            category=body.category,
+            importance=body.importance,
+            pinned=body.pinned,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"memory": item.to_dict(), "deduplicated": dedup}
+
+
+@app.patch("/api/memory/{memory_id}", dependencies=[Depends(_verify_bearer)])
+async def api_update_memory(
+    memory_id: int,
+    body: MemoryUpdateRequest,
+    x_wintermute_user: str | None = Header(default=None),
+    x_wintermute_role: str | None = Header(default=None),
+) -> dict[str, Any]:
+    core = WintermuteCore()
+    owner = _resolve_memory_owner(x_wintermute_user, x_wintermute_role)
+    try:
+        item = core.update_memory(
+            owner=owner,
+            memory_id=memory_id,
+            content=body.content,
+            category=body.category,
+            importance=body.importance,
+            pinned=body.pinned,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"memory": item.to_dict()}
+
+
+@app.delete("/api/memory/{memory_id}", dependencies=[Depends(_verify_bearer)])
+async def api_delete_memory(
+    memory_id: int,
+    x_wintermute_user: str | None = Header(default=None),
+    x_wintermute_role: str | None = Header(default=None),
+) -> dict[str, Any]:
+    core = WintermuteCore()
+    owner = _resolve_memory_owner(x_wintermute_user, x_wintermute_role)
+    if not core.delete_memory(owner=owner, memory_id=memory_id):
+        raise HTTPException(status_code=404, detail=f"Memory {memory_id} not found")
+    return {"deleted": memory_id}
+
+
+@app.delete("/api/memory", dependencies=[Depends(_verify_bearer)])
+async def api_clear_memories(
+    include_pinned: bool = False,
+    x_wintermute_user: str | None = Header(default=None),
+    x_wintermute_role: str | None = Header(default=None),
+) -> dict[str, Any]:
+    core = WintermuteCore()
+    owner = _resolve_memory_owner(x_wintermute_user, x_wintermute_role)
+    deleted_count = core.clear_memories(owner=owner, include_pinned=include_pinned)
+    return {"deleted_count": deleted_count}
+
+
+@app.post("/api/memory/prune", dependencies=[Depends(_verify_bearer)])
+async def api_prune_memories(
+    x_wintermute_user: str | None = Header(default=None),
+    x_wintermute_role: str | None = Header(default=None),
+) -> dict[str, Any]:
+    core = WintermuteCore()
+    owner = _resolve_memory_owner(x_wintermute_user, x_wintermute_role)
+    return core.prune_memories(owner=owner).to_dict()
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@
   <link rel="icon" type="image/png" href="/static/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
   <title>Wintermute :: Web-Chat</title>
-  <link rel="stylesheet" href="/static/styles.css?v=16">
+  <link rel="stylesheet" href="/static/styles.css?v=17">
 </head>
 <body>
   <div id="sidebarBackdrop" class="sidebar-backdrop"></div>
@@ -37,6 +37,7 @@
 
       <div class="sidebar-footer sidebar-footer-anchor">
         <div id="settingsMenu" class="settings-menu" role="menu" hidden>
+          <button id="memoryBtn" class="settings-menu-item" type="button" role="menuitem">Erinnerungen</button>
           <button id="accountBtn" class="settings-menu-item" type="button" role="menuitem">Konto &amp; Prompt</button>
           <button id="adminUsersBtn" class="settings-menu-item" type="button" role="menuitem" hidden>Benutzerverwaltung</button>
           <button id="themeBtn" class="settings-menu-item" type="button" role="menuitem">Theme wechseln</button>
@@ -121,6 +122,7 @@
               </label>
             </div>
             <div class="advanced-menu-toggles">
+              <button id="memoryToggle" class="toggle-chip active" type="button">Memory: Ein</button>
               <button id="ragToggle" class="toggle-chip" type="button">RAG: Aus</button>
               <button id="toolsToggle" class="toggle-chip active" type="button">Tools: Ein</button>
               <button id="verboseToggle" class="toggle-chip" type="button">Verbose: Aus</button>
@@ -280,6 +282,36 @@
     </div>
   </dialog>
 
-  <script type="module" src="/static/app.js?v=16"></script>
+  <!-- Memory Modal -->
+  <dialog id="memoryModal" class="wm-modal">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3>Erinnerungen (Chat-Memory)</h3>
+        <button id="closeMemoryModal" class="icon-btn" type="button" aria-label="Schliessen">✕</button>
+      </div>
+
+      <form id="memoryAddForm" class="memory-add-form">
+        <input id="memoryAddInput" type="text" maxlength="600" required placeholder="Neue Erinnerung merken (z. B. Ich arbeite mit Python 3.12)...">
+        <select id="memoryAddCategory" aria-label="Kategorie">
+          <option value="fact">Fakt</option>
+          <option value="preference">Präferenz</option>
+          <option value="project">Projekt</option>
+          <option value="decision">Entscheidung</option>
+        </select>
+        <button type="submit" class="btn-primary">Merken</button>
+      </form>
+
+      <div class="memory-toolbar">
+        <input id="memorySearchInput" class="search-input" type="search" placeholder="Erinnerungen durchsuchen...">
+        <span id="memoryCountBadge" class="muted">0 Einträge</span>
+        <button id="memoryPruneBtn" class="toggle-chip" type="button" title="Alte unwichtige Erinnerungen bereinigen">Bereinigen</button>
+      </div>
+
+      <p id="memoryMsg" class="modal-msg" hidden></p>
+      <div id="memoryList" class="memory-list"></div>
+    </div>
+  </dialog>
+
+  <script type="module" src="/static/app.js?v=17"></script>
 </body>
 </html>

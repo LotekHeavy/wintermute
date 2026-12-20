@@ -30,6 +30,14 @@ from wintermute.rag.db import (
 )
 from wintermute.rag.embeddings import EmbeddingEngine
 from wintermute.rag.indexer import DocumentIndexer, IngestReport, retag_existing_documents
+from wintermute.rag.memory import (
+    DEFAULT_MEMORY_OWNER,
+    MemoryItem,
+    MemoryPruneReport,
+    MemoryStore,
+    format_memory_context,
+    schedule_memory_extraction,
+)
 from wintermute.rag.resource_ingest import ResourceIngestReport, WebResourceIngestor
 from wintermute.rag.retriever import HybridRetriever, RetrievedChunk, format_rag_context
 from wintermute.rag.rss_ingest import RSSIngestor, RSSSyncReport
@@ -52,6 +60,7 @@ class PreparedTurn:
     decision: RouteDecision
     rag_chunks: list[RetrievedChunk]
     web_results: list[WebSearchResult]
+    memory_items: list[MemoryItem] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -273,6 +282,7 @@ class WintermuteCore:
             cache_dir=self.settings.rag_cache_dir,
         )
         self.retriever = HybridRetriever(self.settings, self.embedder)
+        self.memory = MemoryStore(self.settings, self.embedder)
         self.indexer = DocumentIndexer(self.settings, self.embedder)
         self.web_ingestor = WebIngestor(self.settings, self.embedder)
         self.resource_ingestor = WebResourceIngestor(
@@ -318,8 +328,10 @@ class WintermuteCore:
         user_prompt: str | None = None,
         is_admin: bool = True,
         tools_enabled: bool = False,
+        use_memory: bool | None = None,
+        memory_owner: str = DEFAULT_MEMORY_OWNER,
     ) -> PreparedTurn:
-        """Sanitize history, route fast/think, and optionally inject RAG/Web context."""
+        """Sanitize history, route fast/think, and optionally inject RAG/Web/Memory context."""
         sanitized = sanitize_messages(messages)
         user_query = _extract_last_user_text(sanitized)
         decision = self.router.route(
@@ -328,7 +340,19 @@ class WintermuteCore:
 
         rag_chunks: list[RetrievedChunk] = []
         web_results: list[WebSearchResult] = []
+        memory_items: list[MemoryItem] = []
         context_blocks: list[str] = []
+
+        mem_cfg = self.settings.yaml_config.memory
+        memory_on = mem_cfg.enabled if use_memory is None else use_memory
+        memory_block = ""
+        if memory_on and user_query:
+            memory_items = await asyncio.to_thread(
+                self.memory.search, memory_owner, user_query
+            )
+            memory_block = format_memory_context(
+                memory_items, max_chars=mem_cfg.max_context_chars
+            )
 
         if use_rag and user_query:
             if on_status is not None:
@@ -399,6 +423,12 @@ class WintermuteCore:
             sys_parts.append(base_prompt)
         if user_prompt and user_prompt.strip():
             sys_parts.append(f"[User Instructions]\n{user_prompt.strip()}")
+        if memory_block:
+            sys_parts.append(
+                "Known user context from previous chats (use naturally when relevant; "
+                "do not fabricate or mention this block unless asked):\n\n"
+                f"{memory_block}"
+            )
         sys_parts.append(runtime_line)
         skills_block = self.skills.render_skills_prompt(extra_names=extra_skills)
         if skills_block:
@@ -438,6 +468,7 @@ class WintermuteCore:
             decision=decision,
             rag_chunks=rag_chunks,
             web_results=web_results,
+            memory_items=memory_items,
         )
 
     async def stream_chat(
@@ -451,6 +482,8 @@ class WintermuteCore:
         max_tokens: int | None = None,
         temperature: float | None = None,
         extra_skills: list[str] | None = None,
+        use_memory: bool | None = None,
+        memory_owner: str = DEFAULT_MEMORY_OWNER,
     ) -> tuple[PreparedTurn, AsyncIterator[ChatChunk]]:
         """Prepare turn and return (PreparedTurn, async chunk stream)."""
         prepared = await self.prepare_turn(
@@ -461,6 +494,8 @@ class WintermuteCore:
             web_mode=web_mode,
             rag_top_k=rag_top_k,
             extra_skills=extra_skills,
+            use_memory=use_memory,
+            memory_owner=memory_owner,
         )
         stream = self.llm.stream_chat(
             messages=prepared.messages,
@@ -480,6 +515,10 @@ class WintermuteCore:
         rag_top_k: int | None = None,
         max_tokens: int | None = None,
         temperature: float | None = None,
+        use_memory: bool | None = None,
+        memory_owner: str = DEFAULT_MEMORY_OWNER,
+        session_id: str | None = None,
+        auto_extract_memory: bool = True,
     ) -> tuple[PreparedTurn, str, str, StreamStats]:
         """Run a complete non-streaming chat turn."""
         prepared = await self.prepare_turn(
@@ -489,6 +528,8 @@ class WintermuteCore:
             use_web=use_web,
             web_mode=web_mode,
             rag_top_k=rag_top_k,
+            use_memory=use_memory,
+            memory_owner=memory_owner,
         )
         content, reasoning, stats = await self.llm.chat(
             messages=prepared.messages,
@@ -496,6 +537,15 @@ class WintermuteCore:
             max_tokens=max_tokens,
             temperature=temperature,
         )
+        mem_cfg = self.settings.yaml_config.memory
+        memory_on = mem_cfg.enabled if use_memory is None else use_memory
+        if memory_on and auto_extract_memory and mem_cfg.auto_extract and content.strip():
+            self.schedule_memory_extraction(
+                owner=memory_owner,
+                user_text=_extract_last_user_text(messages),
+                assistant_text=content,
+                session_id=session_id or "",
+            )
         return prepared, content, reasoning, stats
 
     def query_rag(
@@ -569,6 +619,97 @@ class WintermuteCore:
     def prune_rss_rag(self, keep_days: int) -> list[int]:
         """Delete synced RSS items older than keep_days from local RAG."""
         return prune_rss_documents(self.settings.rag_db_path, keep_days)
+
+    def list_memories(
+        self,
+        owner: str = DEFAULT_MEMORY_OWNER,
+        limit: int = 200,
+        query: str | None = None,
+    ) -> list[MemoryItem]:
+        """List or search stored memories for an owner."""
+        return self.memory.list_memories(owner=owner, limit=limit, query=query)
+
+    def add_memory(
+        self,
+        owner: str = DEFAULT_MEMORY_OWNER,
+        content: str = "",
+        category: str = "fact",
+        importance: int = 3,
+        pinned: bool = False,
+        source_session_id: str = "",
+    ) -> tuple[MemoryItem, bool]:
+        """Add or deduplicate a memory item for an owner."""
+        return self.memory.add_memory(
+            owner=owner,
+            content=content,
+            category=category,
+            importance=importance,
+            pinned=pinned,
+            source_session_id=source_session_id,
+        )
+
+    def update_memory(
+        self,
+        owner: str,
+        memory_id: int,
+        content: str | None = None,
+        category: str | None = None,
+        importance: int | None = None,
+        pinned: bool | None = None,
+    ) -> MemoryItem:
+        """Update an existing memory item owned by owner."""
+        return self.memory.update_memory(
+            owner=owner,
+            memory_id=memory_id,
+            content=content,
+            category=category,
+            importance=importance,
+            pinned=pinned,
+        )
+
+    def delete_memory(self, owner: str, memory_id: int) -> bool:
+        """Delete a single memory item owned by owner."""
+        return self.memory.delete_memory(owner=owner, memory_id=memory_id)
+
+    def clear_memories(
+        self, owner: str = DEFAULT_MEMORY_OWNER, include_pinned: bool = False
+    ) -> int:
+        """Delete all (or only unpinned) memories for owner."""
+        return self.memory.clear_memories(owner=owner, include_pinned=include_pinned)
+
+    def prune_memories(
+        self,
+        owner: str | None = None,
+        ttl_days: int | None = None,
+        max_per_user: int | None = None,
+    ) -> MemoryPruneReport:
+        """Run TTL + hard-cap pruning on stored memories."""
+        return self.memory.prune(
+            owner=owner, ttl_days=ttl_days, max_per_user=max_per_user
+        )
+
+    def memory_stats(self, owner: str | None = None) -> dict[str, Any]:
+        """Return memory DB statistics."""
+        return self.memory.get_stats(owner=owner)
+
+    def schedule_memory_extraction(
+        self,
+        owner: str,
+        user_text: str,
+        assistant_text: str,
+        session_id: str = "",
+    ) -> asyncio.Task[Any] | None:
+        """Schedule asynchronous post-turn memory extraction."""
+        return schedule_memory_extraction(
+            store=self.memory,
+            llm=self.llm,
+            router=self.router,
+            owner=owner,
+            user_text=user_text,
+            assistant_text=assistant_text,
+            session_id=session_id,
+            cfg=self.settings.yaml_config.memory,
+        )
 
     async def refresh_web_rag(
         self, doc_ids: list[int] | None = None, use_browser: bool = False
@@ -661,9 +802,11 @@ class WintermuteCore:
             self.mcp_manager.check_health(),
         )
         rag_stats = get_db_stats(self.settings.rag_db_path)
+        memory_stats = self.memory_stats()
         return {
             "llm": llm_health,
             "rag": rag_stats,
+            "memory": memory_stats,
             "mcp": mcp_health,
             "active_model": self.models.get_active_display_name(),
             "active_model_id": self.models.get_active_filename(),
@@ -735,9 +878,15 @@ class WintermuteCore:
         extra_skills: list[str] | None = None,
         user_prompt: str | None = None,
         is_admin: bool = True,
+        use_memory: bool | None = None,
+        memory_owner: str = DEFAULT_MEMORY_OWNER,
+        session_id: str | None = None,
+        auto_extract_memory: bool = True,
     ) -> AgentTurnResult:
         """Run a streaming, LLM-agnostic OpenAI tool-calling turn with plain-chat fallback."""
         agent_cfg = self.settings.yaml_config.agent
+        mem_cfg = self.settings.yaml_config.memory
+        memory_on = mem_cfg.enabled if use_memory is None else use_memory
         tools_enabled = (
             agent_cfg.enable_tools if enable_tools is None else enable_tools
         )
@@ -752,7 +901,24 @@ class WintermuteCore:
             user_prompt=user_prompt,
             is_admin=is_admin,
             tools_enabled=tools_enabled,
+            use_memory=memory_on,
+            memory_owner=memory_owner,
         )
+
+        def _finalize(res: AgentTurnResult) -> AgentTurnResult:
+            if (
+                memory_on
+                and auto_extract_memory
+                and mem_cfg.auto_extract
+                and res.content.strip()
+            ):
+                self.schedule_memory_extraction(
+                    owner=memory_owner,
+                    user_text=_extract_last_user_text(messages),
+                    assistant_text=res.content,
+                    session_id=session_id or "",
+                )
+            return res
 
         async def _stream_plain(msgs: list[dict[str, Any]]) -> tuple[str, str, StreamStats]:
             c_parts: list[str] = []
@@ -790,12 +956,14 @@ class WintermuteCore:
             if on_status is not None:
                 on_status("NEURAL CORE :: processing...")
             content, reasoning, stats = await _stream_plain(prepared.messages)
-            return AgentTurnResult(
-                prepared=prepared,
-                content=content,
-                reasoning=reasoning,
-                stats=stats,
-                web_results=list(prepared.web_results),
+            return _finalize(
+                AgentTurnResult(
+                    prepared=prepared,
+                    content=content,
+                    reasoning=reasoning,
+                    stats=stats,
+                    web_results=list(prepared.web_results),
+                )
             )
 
         registry = ToolRegistry(self)
@@ -912,33 +1080,39 @@ class WintermuteCore:
                         else:
                             trimmed_messages.append(msg)
                     content, reasoning, stats = await _stream_plain(trimmed_messages)
-                    return AgentTurnResult(
-                        prepared=prepared,
-                        content=content,
-                        reasoning=reasoning,
-                        stats=stats,
-                        tool_events=tool_events,
-                        web_results=web_results,
+                    return _finalize(
+                        AgentTurnResult(
+                            prepared=prepared,
+                            content=content,
+                            reasoning=reasoning,
+                            stats=stats,
+                            tool_events=tool_events,
+                            web_results=web_results,
+                        )
                     )
                 if "HTTP 400" in err_txt or "HTTP 501" in err_txt:
                     content, reasoning, stats = await _stream_plain(prepared.messages)
-                    return AgentTurnResult(
-                        prepared=prepared,
-                        content=content,
-                        reasoning=reasoning,
-                        stats=stats,
-                        web_results=web_results,
+                    return _finalize(
+                        AgentTurnResult(
+                            prepared=prepared,
+                            content=content,
+                            reasoning=reasoning,
+                            stats=stats,
+                            web_results=web_results,
+                        )
                     )
                 raise
 
             if not assembled_tool_calls:
-                return AgentTurnResult(
-                    prepared=prepared,
-                    content="".join(c_parts),
-                    reasoning="".join(r_parts),
-                    stats=last_stats,
-                    tool_events=tool_events,
-                    web_results=web_results,
+                return _finalize(
+                    AgentTurnResult(
+                        prepared=prepared,
+                        content="".join(c_parts),
+                        reasoning="".join(r_parts),
+                        stats=last_stats,
+                        tool_events=tool_events,
+                        web_results=web_results,
+                    )
                 )
 
             working_messages.append(
@@ -1053,11 +1227,13 @@ class WintermuteCore:
         if on_status is not None:
             on_status("SYNTHESIZING OUTPUT...")
         content, reasoning, last_stats = await _stream_plain(working_messages)
-        return AgentTurnResult(
-            prepared=prepared,
-            content=content,
-            reasoning=reasoning,
-            stats=last_stats,
-            tool_events=tool_events,
-            web_results=web_results,
+        return _finalize(
+            AgentTurnResult(
+                prepared=prepared,
+                content=content,
+                reasoning=reasoning,
+                stats=last_stats,
+                tool_events=tool_events,
+                web_results=web_results,
+            )
         )

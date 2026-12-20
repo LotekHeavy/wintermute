@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 import uvicorn
@@ -484,6 +485,62 @@ async def api_delete_session(
     session_id: str, request: Request, user: UserRecord = Depends(_require_auth)
 ) -> JSONResponse:
     return await _proxy_json(request, "DELETE", f"/api/sessions/{session_id}", user)
+
+
+@app.get("/api/memory")
+async def api_list_memories(
+    request: Request,
+    q: str | None = None,
+    limit: int = 200,
+    user: UserRecord = Depends(_require_auth),
+) -> JSONResponse:
+    params: dict[str, Any] = {"limit": limit}
+    if q is not None and q.strip():
+        params["q"] = q.strip()
+    qs = urlencode(params)
+    return await _proxy_json(request, "GET", f"/api/memory?{qs}", user)
+
+
+@app.post("/api/memory")
+async def api_add_memory(
+    request: Request, user: UserRecord = Depends(_require_auth)
+) -> JSONResponse:
+    body = await request.json()
+    return await _proxy_json(request, "POST", "/api/memory", user, json_body=body)
+
+
+@app.patch("/api/memory/{memory_id}")
+async def api_update_memory(
+    memory_id: int, request: Request, user: UserRecord = Depends(_require_auth)
+) -> JSONResponse:
+    body = await request.json()
+    return await _proxy_json(
+        request, "PATCH", f"/api/memory/{memory_id}", user, json_body=body
+    )
+
+
+@app.delete("/api/memory/{memory_id}")
+async def api_delete_memory(
+    memory_id: int, request: Request, user: UserRecord = Depends(_require_auth)
+) -> JSONResponse:
+    return await _proxy_json(request, "DELETE", f"/api/memory/{memory_id}", user)
+
+
+@app.delete("/api/memory")
+async def api_clear_memories(
+    request: Request,
+    include_pinned: bool = False,
+    user: UserRecord = Depends(_require_auth),
+) -> JSONResponse:
+    qs = urlencode({"include_pinned": "true" if include_pinned else "false"})
+    return await _proxy_json(request, "DELETE", f"/api/memory?{qs}", user)
+
+
+@app.post("/api/memory/prune")
+async def api_prune_memories(
+    request: Request, user: UserRecord = Depends(_require_auth)
+) -> JSONResponse:
+    return await _proxy_json(request, "POST", "/api/memory/prune", user)
 
 
 @app.post("/api/chat")

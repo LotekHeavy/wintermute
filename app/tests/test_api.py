@@ -213,6 +213,7 @@ def test_api_chat_non_streaming_and_sse(
         extra_skills: list[str] | None = None,
         user_prompt: str | None = None,
         is_admin: bool = True,
+        **_kwargs: Any,
     ) -> AgentTurnResult:
         captured_kwargs.append(
             {

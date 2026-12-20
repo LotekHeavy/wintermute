@@ -136,6 +136,7 @@ def _render_stats_table(
     use_rag: bool,
     web_mode: WebMode,
     active_job: BackgroundJob | None,
+    use_memory: bool = True,
 ) -> Table:
     est_tokens = _estimate_history_tokens(history)
     slot_ctx = max(1, core.settings.llama_ctx_size // max(1, core.settings.llama_parallel))
@@ -147,6 +148,7 @@ def _render_stats_table(
     gpu = metrics.get("gpu") or {}
     disk = metrics.get("disk") or {}
     rag_stats = get_db_stats(core.settings.rag_db_path)
+    mem_stats = core.memory_stats("local")
 
     gguf_files = sorted(core.settings.models_dir.glob("*.gguf")) if core.settings.models_dir.exists() else []
     model_str = (
@@ -170,7 +172,8 @@ def _render_stats_table(
         "Context & Modes",
         f"{len(history)} msgs (~{est_tokens} / {slot_ctx} tok, {ctx_pct:.1f}%) | "
         f"route={force_mode}, temp={temp_label}, tools={'ON' if tools_enabled else 'OFF'}, "
-        f"think-view={'ON' if show_think else 'OFF'}, rag={'ON' if use_rag else 'OFF'}, web={web_mode}",
+        f"think-view={'ON' if show_think else 'OFF'}, rag={'ON' if use_rag else 'OFF'}, "
+        f"mem={'ON' if use_memory else 'OFF'}, web={web_mode}",
     )
     if gpu and "vram_used_mib" in gpu:
         vram_pct = (gpu["vram_used_mib"] / max(1, gpu["vram_total_mib"])) * 100.0
@@ -211,6 +214,7 @@ def _render_stats_table(
         "RAG & Memory",
         f"DB {rag_db_mb:.2f} MB (files={rag_stats.get('documents', 0)}, web={rag_stats.get('web_documents', 0)}, "
         f"rss={rag_stats.get('rss_documents', 0)}, chunks={rag_stats.get('chunks', 0)}) | "
+        f"Memory {mem_stats.get('total', 0)} (pinned={mem_stats.get('pinned', 0)}) | "
         f"Embed Cache {rag_cache_mb:.1f} MB | Saved Chats {chat_count}",
     )
     all_skills = core.skills.list_skills()
@@ -238,6 +242,7 @@ def _print_help() -> None:
     table.add_row("/show-think", "Toggle displaying model reasoning before answers")
     table.add_row("/tools", "Toggle autonomous tool-calling (default: ON)")
     table.add_row("/rag", "Toggle local Hybrid RAG injection")
+    table.add_row("/memory [on|off|list|add|pin|unpin|delete|prune|clear]", "Manage automatic chat memory (default: ON)")
     table.add_row("/web [on|off|auto]", "Set or cycle Web Search mode (default: auto)")
     table.add_row("/web-login <url>", "Open local browser to sign into a site (saves session)")
     table.add_row("/save-rag [-b] [--depth 1] <url|1>", "Save URL(s) or crawl depth 1 into RAG (-b=browser)")
@@ -290,6 +295,7 @@ async def _run_streaming_turn(
     temperature: float | None = None,
     show_think: bool = False,
     extra_skills: list[str] | None = None,
+    use_memory: bool | None = None,
 ) -> tuple[str, StreamStats | None, PreparedTurn]:
     prepared, stream = await core.stream_chat(
         messages=messages,
@@ -299,6 +305,7 @@ async def _run_streaming_turn(
         web_mode=web_mode,
         temperature=temperature,
         extra_skills=extra_skills,
+        use_memory=use_memory,
     )
     eff_temp = temperature if temperature is not None else prepared.decision.temperature
     console.print(
@@ -361,6 +368,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
     history: list[dict[str, str]] = []
     force_mode: ForceMode = "auto"
     use_rag = False
+    use_memory = core.settings.yaml_config.memory.enabled
     web_mode: WebMode = "auto"
     tools_enabled = core.settings.yaml_config.agent.enable_tools
     show_think = False
@@ -419,6 +427,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
             web_mode=web_mode,
             tools_on=tools_enabled,
             rag_on=use_rag,
+            memory_on=use_memory,
         )
     )
 
@@ -636,6 +645,76 @@ async def _chat_loop(core: WintermuteCore) -> None:
                 use_rag = not use_rag
                 console.print(f"[green]Local RAG: {'ON' if use_rag else 'OFF'}[/green]")
                 continue
+            if cmd == "/memory":
+                sub_parts = arg.split(maxsplit=1) if arg else []
+                sub = sub_parts[0].lower() if sub_parts else ""
+                rest = sub_parts[1].strip() if len(sub_parts) > 1 else ""
+                if not sub:
+                    use_memory = not use_memory
+                    console.print(f"[green]Chat Memory: {'ON' if use_memory else 'OFF'}[/green]")
+                elif sub == "on":
+                    use_memory = True
+                    console.print("[green]Chat Memory: ON[/green]")
+                elif sub == "off":
+                    use_memory = False
+                    console.print("[yellow]Chat Memory: OFF[/yellow]")
+                elif sub == "list":
+                    items = core.list_memories(owner="local", limit=50, query=rest or None)
+                    if not items:
+                        console.print("[yellow]No memories stored.[/yellow]")
+                    else:
+                        tbl = Table(title=f"Chat Memory ({len(items)})")
+                        tbl.add_column("ID", style="cyan", width=5)
+                        tbl.add_column("Cat", width=11)
+                        tbl.add_column("Imp", width=4)
+                        tbl.add_column("Pin", width=4)
+                        tbl.add_column("Content")
+                        for m in items:
+                            tbl.add_row(
+                                str(m.id),
+                                m.category,
+                                str(m.importance),
+                                "✓" if m.pinned else "",
+                                m.content,
+                            )
+                        console.print(tbl)
+                elif sub == "add":
+                    if not rest:
+                        console.print("[red]Usage: /memory add <fact>[/red]")
+                    else:
+                        item, dedup = core.add_memory(owner="local", content=rest, pinned=True)
+                        status_lbl = "refreshed" if dedup else "saved"
+                        console.print(f"[green]Memory #{item.id} {status_lbl}:[/green] {item.content}")
+                elif sub in ("pin", "unpin"):
+                    if not rest.isdigit():
+                        console.print(f"[red]Usage: /memory {sub} <id>[/red]")
+                    else:
+                        try:
+                            item = core.update_memory(owner="local", memory_id=int(rest), pinned=(sub == "pin"))
+                            console.print(f"[green]Memory #{item.id} {'pinned' if item.pinned else 'unpinned'}.[/green]")
+                        except FileNotFoundError:
+                            console.print(f"[red]Memory #{rest} not found.[/red]")
+                elif sub == "delete":
+                    if not rest.isdigit():
+                        console.print("[red]Usage: /memory delete <id>[/red]")
+                    elif core.delete_memory(owner="local", memory_id=int(rest)):
+                        console.print(f"[green]Deleted memory #{rest}.[/green]")
+                    else:
+                        console.print(f"[red]Memory #{rest} not found.[/red]")
+                elif sub == "prune":
+                    rep = core.prune_memories(owner="local")
+                    console.print(
+                        f"[green]Pruned:[/green] ttl={rep.ttl_deleted}, cap={rep.cap_deleted}, remaining={rep.remaining}"
+                    )
+                elif sub == "clear":
+                    inc_pinned = rest.lower() == "all"
+                    cnt = core.clear_memories(owner="local", include_pinned=inc_pinned)
+                    console.print(f"[yellow]Cleared {cnt} memory entries.[/yellow]")
+                else:
+                    console.print(
+                        "[red]Usage: /memory [on|off|list [query]|add <text>|pin <id>|unpin <id>|delete <id>|prune|clear [all]][/red]"
+                    )
+                continue
             if cmd == "/web":
                 arg_l = arg.lower()
                 if arg_l in ("on", "off", "auto"):
@@ -693,6 +772,7 @@ async def _chat_loop(core: WintermuteCore) -> None:
                         use_rag=use_rag,
                         web_mode=web_mode,
                         active_job=job_manager.get_active_job(),
+                        use_memory=use_memory,
                     )
                 )
                 continue
@@ -1411,6 +1491,8 @@ async def _chat_loop(core: WintermuteCore) -> None:
                             on_content_delta=_on_content,
                             on_reasoning_delta=_on_reasoning,
                             extra_skills=one_shot_skills or None,
+                            use_memory=use_memory,
+                            session_id=current_session_id,
                         )
                     except (asyncio.CancelledError, KeyboardInterrupt):
                         console.print("\n[yellow]Stream cancelled by user (Ctrl+C).[/yellow]")
@@ -1458,12 +1540,20 @@ async def _chat_loop(core: WintermuteCore) -> None:
                     temperature=temp_override,
                     show_think=show_think,
                     extra_skills=one_shot_skills or None,
+                    use_memory=use_memory,
                 )
                 if prepared.web_results:
                     last_web_results = prepared.web_results
                 if reply:
                     last_reply = reply
                     history.append({"role": "assistant", "content": reply})
+                    if use_memory and core.settings.yaml_config.memory.auto_extract:
+                        core.schedule_memory_extraction(
+                            owner="local",
+                            user_text=prompt,
+                            assistant_text=reply,
+                            session_id=current_session_id or "",
+                        )
         except LLMServerUnavailableError as exc:
             console.print(f"[bold red]{exc}[/bold red]")
             history.pop()

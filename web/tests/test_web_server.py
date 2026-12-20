@@ -355,3 +355,60 @@ def test_pwa_manifest_service_worker_and_icons() -> None:
         icon_resp = client.get(icon_path)
         assert icon_resp.status_code == 200
         assert icon_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_memory_bff_proxy_routes_and_auth(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_web_env(monkeypatch, tmp_path)
+    client = TestClient(server.app)
+
+    assert client.get("/api/memory").status_code == 401
+    assert (
+        client.post(
+            "/auth/login", json={"username": "marcel", "password": _TEST_PASS}
+        ).status_code
+        == 200
+    )
+
+    seen_calls: list[tuple[str, str]] = []
+
+    def _mem_handler(request: httpx.Request) -> httpx.Response:
+        seen_calls.append((request.method, str(request.url.raw_path.decode("utf-8"))))
+        assert request.headers["authorization"] == "Bearer backend-secret-token"
+        assert request.headers["x-wintermute-user"] == "marcel"
+        if request.method == "GET" and request.url.path == "/api/memory":
+            return httpx.Response(200, json={"memories": [{"id": 1, "content": "Fakt"}], "stats": {"total": 1}})
+        if request.method == "POST" and request.url.path == "/api/memory":
+            return httpx.Response(200, json={"memory": {"id": 2, "content": "Neu"}, "deduplicated": False})
+        if request.method == "PATCH" and request.url.path == "/api/memory/2":
+            return httpx.Response(200, json={"memory": {"id": 2, "pinned": True}})
+        if request.method == "DELETE" and request.url.path == "/api/memory/2":
+            return httpx.Response(200, json={"deleted": 2})
+        if request.method == "POST" and request.url.path == "/api/memory/prune":
+            return httpx.Response(200, json={"ttl_deleted": 0, "cap_deleted": 0, "remaining": 1})
+        return httpx.Response(404)
+
+    _install_mock_transport(monkeypatch, _mem_handler)
+
+    r_list = client.get("/api/memory?q=Fakt")
+    assert r_list.status_code == 200
+    assert r_list.json()["memories"][0]["id"] == 1
+
+    r_add = client.post("/api/memory", json={"content": "Neu", "category": "fact"})
+    assert r_add.status_code == 200
+    assert r_add.json()["memory"]["id"] == 2
+
+    r_patch = client.patch("/api/memory/2", json={"pinned": True})
+    assert r_patch.status_code == 200
+    assert r_patch.json()["memory"]["pinned"] is True
+
+    r_prune = client.post("/api/memory/prune")
+    assert r_prune.status_code == 200
+    assert r_prune.json()["remaining"] == 1
+
+    r_del = client.delete("/api/memory/2")
+    assert r_del.status_code == 200
+    assert r_del.json()["deleted"] == 2
+
+    clear_web_settings_cache()

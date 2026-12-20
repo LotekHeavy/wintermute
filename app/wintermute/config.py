@@ -166,6 +166,26 @@ class RSSConfig(BaseModel):
     keep_days: int = 30
 
 
+class MemoryConfig(BaseModel):
+    """Automatic per-user chat memory settings."""
+
+    enabled: bool = True
+    auto_extract: bool = True
+    top_k: int = 5
+    max_context_chars: int = 1600
+    min_score: float = 0.28
+    similarity_weight: float = 0.65
+    recency_weight: float = 0.20
+    importance_weight: float = 0.15
+    recency_half_life_days: float = 45.0
+    dedup_similarity_threshold: float = 0.90
+    min_user_chars: int = 20
+    max_memories_per_user: int = 500
+    ttl_days: int = 90
+    prune_interval_hours: int = 24
+    extraction_max_tokens: int = 300
+
+
 class YAMLConfig(BaseModel):
     """Root structure of config.yaml."""
 
@@ -175,6 +195,7 @@ class YAMLConfig(BaseModel):
     rag: RAGConfig = Field(default_factory=RAGConfig)
     web: WebConfig = Field(default_factory=WebConfig)
     rss: RSSConfig = Field(default_factory=RSSConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
     mcp_servers: list[MCPServerConfig] = Field(default_factory=list)
 
 
@@ -234,6 +255,10 @@ class Settings(BaseSettings):
     @property
     def rag_db_path(self) -> Path:
         return self.rag_dir / "wintermute.sqlite"
+
+    @property
+    def memory_db_path(self) -> Path:
+        return self.rag_dir / "memory.sqlite"
 
     @property
     def rag_cache_dir(self) -> Path:

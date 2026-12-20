@@ -23,6 +23,7 @@ SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
     ("/show-think", "Toggle displaying model reasoning"),
     ("/tools", "Toggle autonomous tool-calling"),
     ("/rag", "Toggle local Hybrid RAG injection"),
+    ("/memory", "Chat-Memory verwalten (on/off/list/add/pin/delete/prune/clear)"),
     ("/web", "Set Web Search mode (auto|on|off)"),
     ("/web-login", "Open browser to log into a site"),
     ("/save-rag", "Save URL(s) or Web hits to RAG"),
@@ -72,6 +73,7 @@ SUB_COMPLETIONS: dict[str, tuple[str, ...]] = {
     "/rag-delete": ("all", "--tag"),
     "/rag-refresh": ("--browser", "all"),
     "/skill": ("on", "off", "show", "reload"),
+    "/memory": ("on", "off", "list", "add", "pin", "unpin", "delete", "prune", "clear"),
 }
 
 
@@ -156,17 +158,20 @@ def build_deck_banner(
     tools_on: bool,
     rag_on: bool,
     temp_label: str = "AUTO",
+    memory_on: bool = True,
 ) -> Panel:
     """Build a compact 4-line cyberspace status banner."""
     node = llama_url.removeprefix("http://").removeprefix("https://").removesuffix("/v1")
     tools_lbl = "[deck.ok]ON[/deck.ok]" if tools_on else "[deck.warn]OFF[/deck.warn]"
     rag_lbl = "[deck.ok]ACTIVE[/deck.ok]" if rag_on else "[deck.meta]STANDBY[/deck.meta]"
+    mem_lbl = "[deck.ok]ON[/deck.ok]" if memory_on else "[deck.meta]OFF[/deck.meta]"
     body = (
         f"[deck.meta]NODE:[/deck.meta] [deck.ok]{node}[/deck.ok]   "
         f"[deck.meta]ROUTE:[/deck.meta] [deck.accent]{mode.upper()}[/deck.accent]   "
         f"[deck.meta]WEB:[/deck.meta] [deck.accent]{web_mode.upper()}[/deck.accent]   "
         f"[deck.meta]TOOLS:[/deck.meta] {tools_lbl}\n"
         f"[deck.meta]RAG:[/deck.meta] {rag_lbl}   "
+        f"[deck.meta]MEM:[/deck.meta] {mem_lbl}   "
         f"[deck.meta]TEMP:[/deck.meta] [deck.accent]{temp_label}[/deck.accent]   "
         f"[deck.meta]COMMANDS:[/deck.meta] [deck.accent]/help[/deck.accent]  •  "
         f"[deck.accent]/chats[/deck.accent]"
