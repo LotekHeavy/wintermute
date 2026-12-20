@@ -1,4 +1,4 @@
-import { escapeHtml, renderMarkdown } from "/static/markdown.js?v=16";
+import { escapeHtml, renderMarkdown } from "/static/markdown.js?v=17";
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -23,10 +23,12 @@ const state = {
   streaming: false,
   autoScroll: true,
   abortController: null,
+  memoriesCache: [],
   params: {
     mode: "auto",
     temperature: null, // null => router default
     maxTokens: 4096,
+    useMemory: localStorage.getItem("wintermute_memory") !== "0",
     useRag: false,
     webMode: "auto",
     enableTools: true,
@@ -48,6 +50,7 @@ const el = {
   userRoleBadge: document.getElementById("userRoleBadge"),
   settingsMenuBtn: document.getElementById("settingsMenuBtn"),
   settingsMenu: document.getElementById("settingsMenu"),
+  memoryBtn: document.getElementById("memoryBtn"),
   accountBtn: document.getElementById("accountBtn"),
   adminUsersBtn: document.getElementById("adminUsersBtn"),
   themeBtn: document.getElementById("themeBtn"),
@@ -98,10 +101,21 @@ const el = {
   tempVal: document.getElementById("tempVal"),
   tempResetBtn: document.getElementById("tempResetBtn"),
   maxTokensSelect: document.getElementById("maxTokensSelect"),
+  memoryToggle: document.getElementById("memoryToggle"),
   ragToggle: document.getElementById("ragToggle"),
   webModeSelect: document.getElementById("webModeSelect"),
   toolsToggle: document.getElementById("toolsToggle"),
   verboseToggle: document.getElementById("verboseToggle"),
+  memoryModal: document.getElementById("memoryModal"),
+  closeMemoryModal: document.getElementById("closeMemoryModal"),
+  memoryAddForm: document.getElementById("memoryAddForm"),
+  memoryAddInput: document.getElementById("memoryAddInput"),
+  memoryAddCategory: document.getElementById("memoryAddCategory"),
+  memorySearchInput: document.getElementById("memorySearchInput"),
+  memoryCountBadge: document.getElementById("memoryCountBadge"),
+  memoryPruneBtn: document.getElementById("memoryPruneBtn"),
+  memoryMsg: document.getElementById("memoryMsg"),
+  memoryList: document.getElementById("memoryList"),
   promptInput: document.getElementById("promptInput"),
   sendBtn: document.getElementById("sendBtn"),
 };
@@ -223,6 +237,7 @@ function updateHeaderPills() {
   const rest = [];
   rest.push(`Thinking:${p.mode}`);
   rest.push(`Temp:${p.temperature === null ? "auto" : p.temperature.toFixed(2)}`);
+  if (p.useMemory) rest.push("Memory");
   if (p.useRag) rest.push("RAG");
   if (p.webMode !== "off") rest.push(`Web:${p.webMode}`);
   if (p.enableTools) rest.push("Tools");
@@ -234,6 +249,7 @@ function updateHeaderPills() {
 
   const hasCustom =
     p.temperature !== null ||
+    !p.useMemory ||
     p.useRag ||
     !p.enableTools ||
     p.maxTokens !== (state.capabilities?.defaults?.max_tokens || 4096) ||
@@ -805,6 +821,12 @@ el.maxTokensSelect.addEventListener("change", () => {
   state.params.maxTokens = Number(el.maxTokensSelect.value);
   updateHeaderPills();
 });
+el.memoryToggle.addEventListener("click", () => {
+  state.params.useMemory = !state.params.useMemory;
+  localStorage.setItem("wintermute_memory", state.params.useMemory ? "1" : "0");
+  syncMemoryButton();
+  updateHeaderPills();
+});
 el.ragToggle.addEventListener("click", () => {
   state.params.useRag = !state.params.useRag;
   el.ragToggle.classList.toggle("active", state.params.useRag);
@@ -830,10 +852,17 @@ el.verboseToggle.addEventListener("click", () => {
   renderMessages({ scroll: false });
 });
 
+function syncMemoryButton() {
+  if (!el.memoryToggle) return;
+  el.memoryToggle.classList.toggle("active", state.params.useMemory);
+  el.memoryToggle.textContent = `Memory: ${state.params.useMemory ? "Ein" : "Aus"}`;
+}
+
 function syncVerboseButton() {
   el.verboseToggle.classList.toggle("active", state.params.verbose);
   el.verboseToggle.textContent = `Verbose: ${state.params.verbose ? "Ein" : "Aus"}`;
 }
+syncMemoryButton();
 syncVerboseButton();
 
 function autoResizeInput() {
@@ -957,6 +986,7 @@ async function sendMessage() {
         mode: state.params.mode,
         temperature: state.params.temperature,
         max_tokens: state.params.maxTokens,
+        use_memory: state.params.useMemory,
         use_rag: state.params.useRag,
         web_mode: state.params.webMode,
         enable_tools: state.params.enableTools,
@@ -1288,6 +1318,142 @@ el.adminUserForm.addEventListener("submit", async (e) => {
 });
 
 el.promptInput.placeholder = _DEFAULT_PLACEHOLDER;
+
+function renderMemories() {
+  const list = state.memoriesCache || [];
+  if (el.memoryCountBadge) {
+    el.memoryCountBadge.textContent = `${list.length} ${list.length === 1 ? "Eintrag" : "Einträge"}`;
+  }
+  if (!list.length) {
+    el.memoryList.innerHTML = `<div class="muted">Keine Erinnerungen gespeichert.</div>`;
+    return;
+  }
+  el.memoryList.innerHTML = list
+    .map((m) => {
+      const dateStr = escapeHtml((m.updated_at || m.created_at || "").slice(0, 10));
+      return `
+        <div class="memory-item ${m.pinned ? "pinned" : ""}">
+          <div class="memory-item-body">
+            <div class="memory-content">${escapeHtml(m.content)}</div>
+            <div class="memory-meta">
+              <span class="memory-badge">${escapeHtml(m.category)}</span>
+              <span>Wichtigkeit ${escapeHtml(String(m.importance))}/5</span>
+              <span>Zugriffe ${escapeHtml(String(m.access_count))}</span>
+              ${dateStr ? `<span>${dateStr}</span>` : ""}
+            </div>
+          </div>
+          <div class="memory-actions">
+            <button type="button" class="icon-btn mem-pin-btn" data-id="${m.id}" data-pinned="${m.pinned ? "1" : "0"}" title="${m.pinned ? "Lösen" : "Anpinnen"}">${m.pinned ? "★" : "☆"}</button>
+            <button type="button" class="icon-btn danger mem-del-btn" data-id="${m.id}" title="Löschen">🗑</button>
+          </div>
+        </div>`;
+    })
+    .join("");
+}
+
+async function loadMemories(query = "") {
+  const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
+  const data = await apiJson(`/api/memory${qs}`);
+  state.memoriesCache = data.memories || [];
+  renderMemories();
+}
+
+el.memoryBtn.addEventListener("click", async () => {
+  closeSettingsMenu();
+  el.memoryMsg.hidden = true;
+  el.memorySearchInput.value = "";
+  el.memoryModal.showModal();
+  closeMobileSidebar();
+  try {
+    await loadMemories();
+  } catch (err) {
+    showModalMsg(el.memoryMsg, err.message, true);
+  }
+});
+
+el.closeMemoryModal.addEventListener("click", () => el.memoryModal.close());
+el.memoryModal.addEventListener("click", (e) => {
+  if (e.target === el.memoryModal) el.memoryModal.close();
+});
+
+let _memSearchTimer = null;
+el.memorySearchInput.addEventListener("input", () => {
+  clearTimeout(_memSearchTimer);
+  _memSearchTimer = setTimeout(() => {
+    loadMemories(el.memorySearchInput.value).catch((err) => {
+      showModalMsg(el.memoryMsg, err.message, true);
+    });
+  }, 200);
+});
+
+el.memoryAddForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  el.memoryMsg.hidden = true;
+  const content = el.memoryAddInput.value.trim();
+  if (!content) return;
+  try {
+    const res = await apiJson("/api/memory", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content,
+        category: el.memoryAddCategory.value,
+        importance: 4,
+        pinned: true,
+      }),
+    });
+    el.memoryAddInput.value = "";
+    showModalMsg(
+      el.memoryMsg,
+      res.deduplicated ? "Ähnliche Erinnerung aktualisiert." : "Erinnerung gespeichert."
+    );
+    await loadMemories(el.memorySearchInput.value);
+  } catch (err) {
+    showModalMsg(el.memoryMsg, err.message, true);
+  }
+});
+
+el.memoryPruneBtn.addEventListener("click", async () => {
+  el.memoryMsg.hidden = true;
+  try {
+    const rep = await apiJson("/api/memory/prune", { method: "POST" });
+    const removed = (rep.ttl_deleted || 0) + (rep.cap_deleted || 0);
+    showModalMsg(el.memoryMsg, `Bereinigung abgeschlossen (${removed} entfernt).`);
+    await loadMemories(el.memorySearchInput.value);
+  } catch (err) {
+    showModalMsg(el.memoryMsg, err.message, true);
+  }
+});
+
+el.memoryList.addEventListener("click", async (e) => {
+  const pinBtn = e.target.closest(".mem-pin-btn");
+  if (pinBtn) {
+    const mid = Number(pinBtn.dataset.id);
+    const nextPinned = pinBtn.dataset.pinned !== "1";
+    try {
+      await apiJson(`/api/memory/${mid}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pinned: nextPinned }),
+      });
+      await loadMemories(el.memorySearchInput.value);
+    } catch (err) {
+      showModalMsg(el.memoryMsg, err.message, true);
+    }
+    return;
+  }
+  const delBtn = e.target.closest(".mem-del-btn");
+  if (delBtn) {
+    const mid = Number(delBtn.dataset.id);
+    try {
+      await apiJson(`/api/memory/${mid}`, { method: "DELETE" });
+      await loadMemories(el.memorySearchInput.value);
+    } catch (err) {
+      showModalMsg(el.memoryMsg, err.message, true);
+    }
+  }
+});
+
 updateHeaderPills();
 renderMessages();
 loadCurrentUser();
